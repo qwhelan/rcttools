@@ -1,27 +1,28 @@
 from decimal import Decimal
 from math import atan2, cos, degrees, radians, sin
-from typing import Literal, Optional, Tuple
+from typing import Any, Literal, Optional, Tuple
 
 import numpy as np
 
 FRAME_HEIGHT = Literal[40]
-FRAME_WIDTH = Literal[1150]
+FRAME_WIDTH = Literal[1450]
 FRAME_CHANNELS = Literal[3]
 # Typically 902 frames for 30s clips, but can be shorter
 VIDEO_LENGTH = int
+SOURCE_WIDTH = 1920
+SOURCE_HEIGHT = 1080
+DATA_X = 0
+DATA_Y = 1035
+DATA_WIDTH = 1450
+DATA_HEIGHT = 40
+GLYPH_X = 214
+GLYPH_Y = 5
+GLYPH_HEIGHT = 30
 
-FRAME_TYPE = np.ndarray[
-    Tuple[FRAME_HEIGHT, FRAME_WIDTH, FRAME_CHANNELS], np.dtype[np.uint8]
-]
-FLOAT_FRAME_TYPE = np.ndarray[
-    Tuple[FRAME_HEIGHT, FRAME_WIDTH, FRAME_CHANNELS], np.dtype[np.float32]
-]
-VIDEO_TYPE = np.ndarray[
-    Tuple[VIDEO_LENGTH, FRAME_HEIGHT, FRAME_WIDTH, FRAME_CHANNELS], np.dtype[np.uint8]
-]
-FLOAT_VIDEO_TYPE = np.ndarray[
-    Tuple[VIDEO_LENGTH, FRAME_HEIGHT, FRAME_WIDTH, FRAME_CHANNELS], np.dtype[np.float64]
-]
+FRAME_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.uint8]]
+FLOAT_FRAME_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.floating[Any]]]
+VIDEO_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.uint8]]
+FLOAT_VIDEO_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.float64]]
 
 CHAR_WIDTHS = {str(x): 19 for x in range(10)}
 CHAR_WIDTHS["/"] = 14
