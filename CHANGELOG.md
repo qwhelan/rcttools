@@ -4,6 +4,9 @@
 ### Bug Fixes
  - Handle scenario where head unit is connected but does not have a valid GPS fix and returns (0, 0)
 
+### New Features
+ - Export separate full-resolution binary masks for detected timestamp and GPS text at parsed data-update frames with `--types masks`
+
 ## 0.3.0
 
 ### Breaking Changes

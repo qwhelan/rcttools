@@ -16,14 +16,26 @@ from PIL import Image
 from .alphabet import NUMBERS, NUMBERS_SHAPE
 from .common import (
     CHAR_WIDTHS,
-    FLOAT_FRAME_TYPE,
+    DATA_HEIGHT,
+    DATA_WIDTH,
+    DATA_X,
+    DATA_Y,
     FLOAT_VIDEO_TYPE,
+    GLYPH_HEIGHT,
+    GLYPH_Y,
+    SOURCE_HEIGHT,
+    SOURCE_WIDTH,
     VIDEO_TYPE,
     calc_bearing,
     dec_to_dms,
 )
+from .common import (
+    FLOAT_FRAME_TYPE as FLOAT_FRAME_TYPE,
+)
 from .errors import UnsupportedVideoResolutionError
-from .text_format import EmbeddedData, StateMachine
+from .masking import DetectedGlyph, render_mask
+from .text_format import EmbeddedData as EmbeddedData
+from .text_format import StateMachine as StateMachine
 
 
 class EmbeddedAndDerivedData(EmbeddedData):
@@ -35,6 +47,7 @@ class OutputType:
     CSV = "csv"
     DATA_STACKED_FRAMES = "data_stacked_frames"
     FULL_FRAMES = "full_frames"
+    MASKS = "masks"
 
 
 def get_ffmpeg_version() -> List[int]:
@@ -56,13 +69,15 @@ def transcode(mp4_path: str) -> VIDEO_TYPE:
 
     Currently assumes 1080p video.
     """
-    height = 40
-    width = 1450
     rate = "29.97"
     mp4 = ffmpeg.input(mp4_path, r=rate)
-    trimmed = mp4.filter("crop", w=width, h=height, x=0, y=1035)
-    white = ffmpeg.input(f"color=white:s={width}x{height}:r={rate}", f="lavfi")
-    black = ffmpeg.input(f"color=black:s={width}x{height}:r={rate}", f="lavfi")
+    trimmed = mp4.filter("crop", w=DATA_WIDTH, h=DATA_HEIGHT, x=DATA_X, y=DATA_Y)
+    white = ffmpeg.input(
+        f"color=white:s={DATA_WIDTH}x{DATA_HEIGHT}:r={rate}", f="lavfi"
+    )
+    black = ffmpeg.input(
+        f"color=black:s={DATA_WIDTH}x{DATA_HEIGHT}:r={rate}", f="lavfi"
+    )
     try:
         out, _ = (
             ffmpeg.filter([trimmed, white, white, black], "threshold")
@@ -78,13 +93,30 @@ def transcode(mp4_path: str) -> VIDEO_TYPE:
             of="json",
         )
         stream_data = r["streams"][0]
-        if stream_data["width"] != 1920 or stream_data["height"] != 1080:
+        if (
+            stream_data["width"] != SOURCE_WIDTH
+            or stream_data["height"] != SOURCE_HEIGHT
+        ):
             raise UnsupportedVideoResolutionError(
                 f"Unexpected video resolution {stream_data['width']}x{stream_data['height']}. "
                 "This tool currently only supports 1080p video."
             )
         raise
-    return np.frombuffer(out, np.uint8).reshape([-1, height, width, 3])
+    return np.frombuffer(out, np.uint8).reshape([-1, DATA_HEIGHT, DATA_WIDTH, 3])
+
+
+def extract_masks(
+    mp4_path: str, masks: Dict[int, List[DetectedGlyph]], output_dir: str
+) -> None:
+    if not masks:
+        logging.warning("No parsed data updates; no masks to export.")
+        return
+    basename = os.path.basename(mp4_path).rsplit(".", 1)[0]
+    output_dir = os.path.join(output_dir, basename, "masks")
+    os.makedirs(output_dir, exist_ok=True)
+    for frame_index, glyphs in sorted(masks.items()):
+        path = os.path.join(output_dir, f"mask_{frame_index:06d}.png")
+        render_mask(glyphs).save(path)
 
 
 def extract_full_frames(
@@ -93,8 +125,9 @@ def extract_full_frames(
     basename = os.path.basename(mp4_path).rsplit(".", 1)[0]
     output_dir = os.path.join(output_dir, basename)
     frame_nums = sorted(results.keys())
-    if not os.path.exists(output_dir):
-        os.mkdir(output_dir)
+    if not frame_nums:
+        return
+    os.makedirs(output_dir, exist_ok=True)
     out, err = (
         ffmpeg.input(mp4_path)
         .filter("select", "+".join(f"eq(n,{x})" for x in frame_nums))
@@ -142,7 +175,10 @@ def extract_full_frames(
 
 
 def fast_parse(
-    mp4_path: str, write_stacked_frames: bool = False, output_directory: str = ""
+    mp4_path: str,
+    write_stacked_frames: bool = False,
+    output_directory: str = "",
+    mask_geometry: Dict[int, List[DetectedGlyph]] | None = None,
 ) -> Tuple[dict[int, EmbeddedData], "pd.Series[float]"]:
     alphabet = NUMBERS
 
@@ -150,6 +186,9 @@ def fast_parse(
         raise FileNotFoundError(f"Input file not found: {mp4_path}")
 
     video = transcode(mp4_path)
+    if not len(video):
+        logging.warning("No video frames to parse.")
+        return {}, pd.Series(dtype=float)
 
     start_time = datetime.now(timezone.utc)
 
@@ -157,7 +196,11 @@ def fast_parse(
     seconds_digit_video: Dict[int, FLOAT_VIDEO_TYPE] = {
         y_offset: 1
         - (
-            video[:, (5 + y_offset) : (35 + y_offset), 561 : 561 + NUMBERS_SHAPE[1]]
+            video[
+                :,
+                (GLYPH_Y + y_offset) : (GLYPH_Y + GLYPH_HEIGHT + y_offset),
+                561 : 561 + NUMBERS_SHAPE[1],
+            ]
             / 255.0
         )
         for y_offset in y_offsets
@@ -178,7 +221,7 @@ def fast_parse(
 
         current_df = pd.DataFrame(change_scores[y])
         current_average = current_df.max(axis=1).mean()
-        if current_average > best_average:
+        if y == 0 or current_average > best_average:
             change_df = current_df
             best_average = current_average
             selected_y = y
@@ -202,7 +245,7 @@ def fast_parse(
             Image.fromarray(stacked_frames[r[0]].astype(np.uint8)).save(path)
 
     result, summary_stats = parsed_stacked_frames(
-        y_offsets[selected_y], selected_y, stacked_frames
+        y_offsets[selected_y], selected_y, stacked_frames, mask_geometry
     )
 
     end_time = datetime.now(timezone.utc)
@@ -216,8 +259,8 @@ def parsed_stacked_frames(
     state_machine: StateMachine,
     selected_y: int,
     stacked_frames: Dict[int, FLOAT_FRAME_TYPE],
+    mask_geometry: Dict[int, List[DetectedGlyph]] | None = None,
 ) -> Tuple[Dict[int, EmbeddedData], "pd.Series[float]"]:
-
     result: Dict[int, EmbeddedData] = {}
     summary_stats: Dict[int, float] = {}
     for frame_index, stacked_frame in stacked_frames.items():
@@ -236,7 +279,9 @@ def parsed_stacked_frames(
                     1
                     - (
                         stacked_frame[
-                            (5 + selected_y) : (35 + selected_y),
+                            (GLYPH_Y + selected_y) : (
+                                GLYPH_Y + GLYPH_HEIGHT + selected_y
+                            ),
                             offset : offset + width,
                         ]
                         / 255.0
@@ -270,9 +315,15 @@ def parsed_stacked_frames(
             ] == Decimal("0"):
                 # Can occur when successfully connecting to head unit that
                 # has not obtained a GPS fix yet
+                state_machine.reset()
                 continue
             result[int(frame_index)] = frame_result
             summary_stats[int(frame_index)] = pd.Series(best_scores).mean()
+            if mask_geometry is not None:
+                mask_geometry[int(frame_index)] = [
+                    DetectedGlyph(glyph, GLYPH_Y + selected_y)
+                    for glyph in state_machine.glyphs
+                ]
         state_machine.reset()
 
     return result, pd.Series(summary_stats)
@@ -336,7 +387,8 @@ def main() -> None:
         help=(
             "Types of output to generate - gpx: GPX file, csv: CSV file, "
             "data_stacked_frames: Stacked frames of data region, full_frames: "
-            "Full frames corresponding to data updates with EXIF data tags. "
+            "Full frames corresponding to data updates with EXIF data tags, "
+            "masks: Separate binary masks for detected text in data-update frames. "
             "If not specified, defaults to gpx"
         ),
         type=str,
@@ -345,6 +397,7 @@ def main() -> None:
             OutputType.CSV,
             OutputType.DATA_STACKED_FRAMES,
             OutputType.FULL_FRAMES,
+            OutputType.MASKS,
         ],
     )
     parser.add_argument(
@@ -380,6 +433,8 @@ def main() -> None:
     csv = OutputType.CSV in types
     gpx = OutputType.GPX in types
     full_frames = OutputType.FULL_FRAMES in types
+    masks = OutputType.MASKS in types
+    mask_geometry: Dict[int, List[DetectedGlyph]] = {}
     show_stats = args.show_stats
     if args.verbose:
         logging.basicConfig(level=logging.INFO)
@@ -390,6 +445,7 @@ def main() -> None:
             mp4_path,
             write_stacked_frames=OutputType.DATA_STACKED_FRAMES in types,
             output_directory=prefix,
+            mask_geometry=mask_geometry if masks else None,
         )
     except FileNotFoundError as e:
         print(e, file=sys.stderr)
@@ -438,6 +494,9 @@ def main() -> None:
 
     if full_frames:
         extract_full_frames(mp4_path, result, prefix)
+
+    if masks:
+        extract_masks(mp4_path, mask_geometry, prefix)
 
 
 if __name__ == "__main__":
