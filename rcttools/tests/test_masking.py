@@ -15,7 +15,13 @@ from PIL import Image, ImageOps
 
 from .. import rct2gpx
 from ..common import DATA_HEIGHT, DATA_WIDTH, DATA_Y, SOURCE_HEIGHT, SOURCE_WIDTH
-from ..masking import DetectedGlyph, glyph_mask, render_mask
+from ..masking import (
+    GARMIN_GLYPHS,
+    DetectedGlyph,
+    detect_garmin,
+    glyph_mask,
+    render_mask,
+)
 from ..text_format import EmbeddedData, GlyphPosition, StateMachine
 
 FIXTURES = Path(__file__).parent / "parse_stacked_frames"
@@ -40,6 +46,9 @@ def test_geometry_from_stacked_frames(
     assert list(results) == [7]
     glyphs = geometry[7]
     assert glyphs[0] == DetectedGlyph(GlyphPosition("datetime", "2", first_x), y)
+    assert [g.position.char for g in glyphs if g.position.field == "garmin"] == list(
+        "GARMIN"
+    )
     assert {g.position.x for g in glyphs if g.position.field == "latitude"} >= {
         latitude_x
     }
@@ -56,8 +65,11 @@ def test_geometry_from_stacked_frames(
     assert set(np.unique(mask)) == {0, 255}
     assert not np.any(mask[: DATA_Y + y - 2])
     assert not np.any(mask[DATA_Y + y + 32 :])
-    assert not np.any(mask[:, : first_x - 2])
+    assert not np.any(mask[:, :12])
+    assert not np.any(mask[:, 192 : first_x - 2])
     assert not np.any(mask[:, 590])  # Gap between timestamp and latitude.
+    assert not np.any(mask[:, 105])  # Gap between R and M.
+    assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, 12:192])
 
     for glyph in glyphs:
         if glyph.position.char not in ("/", ":"):
@@ -69,6 +81,83 @@ def test_geometry_from_stacked_frames(
         assert np.sum(foreground & expected) / np.sum(foreground) >= 0.9
         assert not expected[15, 0]
     assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, first_x : first_x + 19])
+
+
+@pytest.mark.parametrize(
+    "fixture,y",
+    [
+        ("v0_20230311_205904/data_0.png", 5),
+        ("v0_20230311_205904/data_6.png", 5),
+        ("v1_20250601_182753/data_0.png", 4),
+    ],
+)
+def test_garmin_detection_and_mask_follow_the_logo(fixture: str, y: int) -> None:
+    source = np.asarray(Image.open(FIXTURES / fixture)).astype(float)
+    glyphs = detect_garmin(source)
+    assert [g.position.char for g in glyphs] == list("GARMIN")
+    assert [g.position.x for g in glyphs] == [12, 44, 76, 108, 147, 160]
+    assert all(g.position.field == "garmin" and g.y == y for g in glyphs)
+
+    mask = np.asarray(render_mask(glyphs))
+    assert set(np.unique(mask)) == {0, 255}
+    assert not np.any(mask[: DATA_Y + y])
+    assert not np.any(mask[DATA_Y + y + 30 :])
+    assert not np.any(mask[:, :12])
+    assert not np.any(mask[:, 192:])
+    assert not np.any(mask[:, 105])
+
+    for glyph in glyphs:
+        char = glyph.position.char
+        x = glyph.position.x
+        width = GARMIN_GLYPHS[char][1]
+        foreground = source[y : y + 30, x : x + width, 0] < 150
+        assert foreground.any()
+        masked = mask[DATA_Y + y : DATA_Y + y + 30, x : x + width] > 0
+        assert np.all(masked[foreground])
+        assert not np.all(masked)
+
+
+@pytest.mark.parametrize("dx,dy", [(-1, 1), (1, -1)])
+def test_garmin_detection_tracks_small_offsets(dx: int, dy: int) -> None:
+    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
+        float
+    )
+    source[:, :200] = np.roll(source[:, :200], (dy, dx), axis=(0, 1))
+    glyphs = detect_garmin(source)
+    assert [g.position.x for g in glyphs] == [
+        12 + dx,
+        44 + dx,
+        76 + dx,
+        108 + dx,
+        147 + dx,
+        160 + dx,
+    ]
+    assert all(g.y == 5 + dy for g in glyphs)
+
+
+def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
+    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
+        float
+    )
+    blank = np.full_like(source, 255)
+    assert not detect_garmin(blank)
+    assert not detect_garmin(source[:, ::-1])
+    blank[:, :190] = 0
+    assert not detect_garmin(blank)
+    source[:, 155:200] = 255
+    assert not detect_garmin(source)
+
+
+def test_parsed_data_without_garmin_does_not_mask_branding() -> None:
+    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
+        float
+    )
+    source[:, :200] = 255
+    geometry: dict[int, list[DetectedGlyph]] = {}
+    results, _ = rct2gpx.parsed_stacked_frames(StateMachine(), 0, {7: source}, geometry)
+    assert list(results) == [7]
+    assert not any(g.position.field == "garmin" for g in geometry[7])
+    assert not np.any(np.asarray(render_mask(geometry[7]))[:, :200])
 
 
 def test_delimiter_masks_are_not_bounding_boxes() -> None:
@@ -425,6 +514,7 @@ def test_masks_from_real_video_match_full_frames(
             mask_pixels = np.asarray(image)
             assert set(np.unique(mask_pixels)) == {0, 255}
             assert np.any(mask_pixels[DATA_Y:, 214:580] == 0)
+            assert np.any(mask_pixels[DATA_Y:, 12:192] == 0)
             assert np.all(mask_pixels[:DATA_Y] == 255)
             assert np.all(mask_pixels[:, 590] == 255)
     else:
