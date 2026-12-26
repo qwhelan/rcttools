@@ -1,5 +1,6 @@
 import logging
 import shutil
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime
@@ -98,24 +99,46 @@ def test_render_clips_and_unions_overlapping_glyphs() -> None:
 
 def test_masks_are_separate_and_use_frame_indices(tmp_path: Path) -> None:
     glyph = DetectedGlyph(GlyphPosition("datetime", "0", 214), 5)
-    full_frame = tmp_path / "footage" / "20250601_142752.jpg"
-    full_frame.parent.mkdir()
+    full_frame = tmp_path / "colmap" / "images" / "footage" / "frame_000007.jpg"
+    full_frame.parent.mkdir(parents=True)
     full_frame.write_bytes(b"original JPEG")
     geometry = {1234567: [glyph], 7: [glyph]}
 
     rct2gpx.extract_masks(str(tmp_path / "footage.mp4"), geometry, str(tmp_path))
 
-    mask_dir = full_frame.parent / "masks"
+    mask_dir = tmp_path / "colmap" / "masks" / "footage"
     assert sorted(path.name for path in mask_dir.iterdir()) == [
-        "mask_000007.png",
-        "mask_1234567.png",
+        "frame_000007.jpg.png",
+        "frame_1234567.jpg.png",
     ]
     for path in mask_dir.iterdir():
         with Image.open(path) as img:
             assert img.mode == "L"
             assert img.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
             assert set(np.unique(np.asarray(img))) == {0, 255}
+            assert np.asarray(img)[DATA_Y + 10, 220] == 0
+            assert np.asarray(img)[0, 0] == 255
     assert full_frame.read_bytes() == b"original JPEG"
+
+
+def test_masks_are_inverted_and_named_after_images(tmp_path: Path) -> None:
+    glyph = DetectedGlyph(GlyphPosition("datetime", "0", 214), 5)
+    geometry = {7: [glyph]}
+    path = str(tmp_path / "footage.mp4")
+
+    rct2gpx.extract_masks(path, geometry, str(tmp_path))
+
+    mask = tmp_path / "colmap" / "masks" / "footage" / "frame_000007.jpg.png"
+    assert mask.exists()
+    assert not (tmp_path / "footage" / "masks").exists()
+    with Image.open(mask) as image:
+        assert image.mode == "L"
+        assert image.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
+        array = np.asarray(image)
+        assert set(np.unique(array)) == {0, 255}
+        assert np.array_equal(array, 255 - np.asarray(render_mask([glyph])))
+        assert array[DATA_Y + 5, 214] == 255
+        assert array[DATA_Y + 10, 220] == 0
 
 
 def test_empty_geometry_does_not_export_masks(
@@ -198,12 +221,21 @@ def test_cli_masks_are_opt_in_and_separate_from_full_frames(
         }, pd.Series(dtype=float)
 
     def full_frames(
-        path: str, result: dict[int, rct2gpx.EmbeddedAndDerivedData], directory: str
+        path: str,
+        result: dict[int, rct2gpx.EmbeddedAndDerivedData],
+        directory: str,
+        colmap: bool = False,
     ) -> None:
         assert list(result) == [7]
-        output = Path(directory) / "footage"
-        output.mkdir(exist_ok=True)
-        (output / "timestamp.jpg").write_bytes(b"original JPEG")
+        output = Path(directory)
+        if colmap:
+            output = output / "colmap" / "images" / "footage"
+            output.mkdir(parents=True)
+            (output / "frame_000007.jpg").write_bytes(b"paired JPEG")
+        else:
+            output = output / "footage"
+            output.mkdir(exist_ok=True)
+            (output / "timestamp.jpg").write_bytes(b"original JPEG")
 
     monkeypatch.setattr(rct2gpx, "get_ffmpeg_version", lambda: [7])
     monkeypatch.setattr(rct2gpx, "fast_parse", parse)
@@ -224,9 +256,71 @@ def test_cli_masks_are_opt_in_and_separate_from_full_frames(
 
     assert calls == [include_masks]
     assert (tmp_path / "footage" / "timestamp.jpg").read_bytes() == b"original JPEG"
+    mask = tmp_path / "colmap" / "masks" / "footage" / "frame_000007.jpg.png"
+    assert mask.exists() == include_masks
     assert (
-        tmp_path / "footage" / "masks" / "mask_000007.png"
+        tmp_path / "colmap" / "images" / "footage" / "frame_000007.jpg"
     ).exists() == include_masks
+    assert not (tmp_path / "footage.gpx").exists()
+
+
+def test_masks_cli_exports_only_paired_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "footage.mp4"
+    path.touch()
+    glyph = DetectedGlyph(GlyphPosition("datetime", "0", 214), 5)
+    data = EmbeddedData(
+        datetime=datetime(2025, 6, 1, 14, 27, 52),
+        latitude=Decimal("40.81531"),
+        longitude=Decimal("-73.96433"),
+    )
+
+    def parse(
+        path: str,
+        write_stacked_frames: bool = False,
+        output_directory: str = "",
+        mask_geometry: dict[int, list[DetectedGlyph]] | None = None,
+    ) -> tuple[dict[int, EmbeddedData], "pd.Series[float]"]:
+        assert mask_geometry is not None
+        mask_geometry[7] = [glyph]
+        return {7: data}, pd.Series(dtype=float)
+
+    def full_frames(
+        path: str,
+        result: dict[int, rct2gpx.EmbeddedAndDerivedData],
+        directory: str,
+        colmap: bool = False,
+    ) -> None:
+        assert colmap
+        assert list(result) == [7]
+        output = Path(directory) / "colmap" / "images" / "footage"
+        output.mkdir(parents=True)
+        (output / "frame_000007.jpg").write_bytes(b"original JPEG")
+
+    monkeypatch.setattr(rct2gpx, "get_ffmpeg_version", lambda: [7])
+    monkeypatch.setattr(rct2gpx, "fast_parse", parse)
+    monkeypatch.setattr(rct2gpx, "extract_full_frames", full_frames)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rct2gpx",
+            str(path),
+            "--types",
+            "masks",
+            "--output-directory",
+            str(tmp_path),
+        ],
+    )
+    rct2gpx.main()
+
+    assert (
+        tmp_path / "colmap" / "images" / "footage" / "frame_000007.jpg"
+    ).read_bytes() == b"original JPEG"
+    mask = tmp_path / "colmap" / "masks" / "footage" / "frame_000007.jpg.png"
+    assert mask.exists()
+    assert not (tmp_path / "footage").exists()
     assert not (tmp_path / "footage.gpx").exists()
 
 
@@ -269,8 +363,9 @@ def test_default_still_writes_only_gpx(
     assert not (tmp_path / "footage").exists()
 
 
+@pytest.mark.parametrize("masks", [False, True])
 def test_masks_from_real_video_match_full_frames(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, masks: bool
 ) -> None:
     binary = shutil.which("ffmpeg")
     if binary is None or rct2gpx.get_ffmpeg_version()[0] < 7:
@@ -304,31 +399,57 @@ def test_masks_from_real_video_match_full_frames(
         check=True,
     )
     output = tmp_path / "output"
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "rct2gpx",
-            str(video),
-            "--types",
-            "masks",
-            "--types",
-            "full_frames",
-            "--output-directory",
-            str(output),
-        ],
-    )
+    args = ["rct2gpx", str(video), "--output-directory", str(output)]
+    if masks:
+        args.extend(["--types", "masks"])
+    else:
+        args.extend(["--types", "full_frames"])
+    monkeypatch.setattr(sys, "argv", args)
     rct2gpx.main()
 
-    mask = output / "footage" / "masks" / "mask_000000.png"
-    jpeg = output / "footage" / "20230311_125902.jpg"
-    assert mask.exists()
+    if masks:
+        mask = output / "colmap" / "masks" / "footage" / "frame_000000.jpg.png"
+        jpeg = output / "colmap" / "images" / "footage" / "frame_000000.jpg"
+    else:
+        jpeg = output / "footage" / "20230311_125902.jpg"
     assert jpeg.exists()
-    with Image.open(mask) as image, Image.open(jpeg) as full_frame:
-        assert image.size == full_frame.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
-        assert image.mode == "L"
-        assert set(np.unique(np.asarray(image))) == {0, 255}
-        assert np.any(np.asarray(image)[DATA_Y:, 214:580])
-        assert not np.any(np.asarray(image)[:DATA_Y])
-        assert not np.any(np.asarray(image)[:, 590])
+    with Image.open(jpeg) as full_frame:
+        assert full_frame.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
         assert full_frame.convert("RGB").getpixel((100, 100)) == (32, 32, 32)
+    if masks:
+        assert mask.exists()
+        assert list(mask.parent.iterdir()) == [mask]
+        with Image.open(mask) as image:
+            assert image.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
+            assert image.mode == "L"
+            mask_pixels = np.asarray(image)
+            assert set(np.unique(mask_pixels)) == {0, 255}
+            assert np.any(mask_pixels[DATA_Y:, 214:580] == 0)
+            assert np.all(mask_pixels[:DATA_Y] == 255)
+            assert np.all(mask_pixels[:, 590] == 255)
+    else:
+        assert not (output / "colmap").exists()
+
+    colmap_binary = shutil.which("colmap")
+    if masks and colmap_binary is not None:
+        database = output / "colmap" / "database.db"
+        subprocess.run(
+            [
+                colmap_binary,
+                "feature_extractor",
+                "--database_path",
+                str(database),
+                "--image_path",
+                str(output / "colmap" / "images"),
+                "--ImageReader.mask_path",
+                str(output / "colmap" / "masks"),
+                "--FeatureExtraction.use_gpu",
+                "0",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT name FROM images").fetchall() == [
+                ("footage/frame_000000.jpg",)
+            ]

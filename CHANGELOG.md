@@ -6,7 +6,7 @@
 
 ### New Features
  - Write a synthetic zero altitude and the mandatory GPS version in full-frame EXIF for COLMAP compatibility
- - Export separate full-resolution binary masks for detected timestamp and GPS text at parsed data-update frames with `--types masks`
+ - Export paired JPEGs and COLMAP-compatible full-resolution masks for detected timestamp and GPS text at parsed data-update frames with `--types masks`
 
 ## 0.3.0
 

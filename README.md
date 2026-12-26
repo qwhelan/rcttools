@@ -52,17 +52,44 @@ As the least significant time digit is not impacted in its horizontal position, 
 
  In general, a score of ~0.95 is expected from a good quality match; a score of less than 0.8 indicates no good match (likely no data whatsoever).
 
- ## Separate text masks
+ ## Masks and COLMAP reconstruction
 
- Use `--types masks` to export binary PNG masks for the detected timestamp and GPS coordinates, without modifying the source video or any extracted images:
+ Use `--types masks` to export paired JPEGs and binary PNG masks for the detected timestamp and GPS coordinates, without modifying the source video or any extracted images. The command exports both, so `full_frames` is not needed unless you also want the separate timestamp-named JPEGs.
 
  ```
- rct2gpx footage.mp4 --types masks --types full_frames --output-directory output
+ rct2gpx footage.mp4 --types masks --output-directory output
  ```
 
- Masks are written to `output/footage/masks/mask_000123.png`; `000123` is the zero-based source frame index, padded to at least six digits. The `frame_index` column in CSV output can map a mask to its data update. Existing full-frame JPEGs remain unchanged in `output/footage/` and use timestamp-based names. Masks and JPEGs are emitted for the same successfully parsed data-update frames; masks are not generated for every video frame, and no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX, CSV or JPEGs; omit `--types` to retain the default GPX output.
+ The output layout is:
 
- Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: `0` is background, `255` is detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing, rather than filling whole field boxes. It covers only the fields currently recognized by the parser (timestamp and coordinates); bike/vehicle speed and other unparsed text are not included. Mask output is separate and does not inpaint or obscure the video or JPEGs.
+ ```
+ output/colmap/images/footage/frame_000123.jpg
+ output/colmap/masks/footage/frame_000123.jpg.png
+ ```
+
+ The mask filename is the **full image filename plus `.png`**, as required by COLMAP; no duplicate mask is written. `000123` is the zero-based source frame index, padded to at least six digits; the `frame_index` column in CSV output can map a frame to its data update. The JPEGs retain GPS/date EXIF tags. Multiple videos can share the same `output` directory: their basenames are kept as matching subdirectories under `images` and `masks`, so use distinct video basenames.
+
+ Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: white (`255`) where features are allowed and black (`0`) on detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing, rather than filling whole field boxes. It covers only the fields currently recognized by the parser (timestamp and coordinates); bike/vehicle speed and other unparsed text are not included. Images and masks are emitted only for successfully parsed data-update frames; no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX or CSV; omit `--types` to retain the default GPX output. It does not inpaint or obscure the video or JPEGs.
+
+ Run feature extraction against the separate directories, then match and reconstruct:
+
+ ```sh
+ mkdir -p output/colmap/sparse
+ colmap feature_extractor \
+   --database_path output/colmap/database.db \
+   --image_path output/colmap/images \
+   --ImageReader.mask_path output/colmap/masks \
+   --FeatureExtraction.use_gpu 0
+ colmap sequential_matcher \
+   --database_path output/colmap/database.db \
+   --FeatureMatching.use_gpu 0
+ colmap mapper \
+   --database_path output/colmap/database.db \
+   --image_path output/colmap/images \
+   --output_path output/colmap/sparse
+ ```
+
+ The example uses CPU feature extraction and matching; omit the `use_gpu 0` options if your COLMAP build supports GPU acceleration. COLMAP's sequential matcher is a starting point for ordered video frames; `exhaustive_matcher` can be useful for short clips or revisited locations. The current export samples only detected data updates (about 1 Hz), not every video frame. Fast motion or sparse overlap can make that insufficient for reconstruction; higher-rate still extraction is not currently provided. The masks only exclude text recognized by rcttools (timestamp and GPS), not unparsed on-screen fields. See the [COLMAP tutorial](https://colmap.github.io/tutorial.html) for dense reconstruction and camera settings.
 
  ## Validation
 
