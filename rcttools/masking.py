@@ -3,7 +3,7 @@ from functools import lru_cache
 from typing import Iterable, Tuple
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageOps
 
 from .alphabet import NEGATIVE, NUMBERS, NUMBERS_OR_PERIOD
 from .common import (
@@ -93,6 +93,7 @@ def render_mask(
     glyphs: Iterable[DetectedGlyph],
     width: int = SOURCE_WIDTH,
     height: int = SOURCE_HEIGHT,
+    invert: bool = False,
 ) -> Image.Image:
     mask = Image.new("L", (width, height))
     for glyph in glyphs:
@@ -104,4 +105,4 @@ def render_mask(
         if left < right and top < bottom:
             region = template.crop((left - x, top - y, right - x, bottom - y))
             mask.paste(255, (left, top), region)
-    return mask
+    return ImageOps.invert(mask) if invert else mask

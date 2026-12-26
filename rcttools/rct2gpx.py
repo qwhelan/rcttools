@@ -50,6 +50,10 @@ class OutputType:
     MASKS = "masks"
 
 
+def colmap_frame_name(frame_index: int) -> str:
+    return f"frame_{frame_index:06d}.jpg"
+
+
 def get_ffmpeg_version() -> List[int]:
     try:
         out = subprocess.check_output(["ffmpeg", "-version"], stderr=subprocess.STDOUT)
@@ -106,24 +110,33 @@ def transcode(mp4_path: str) -> VIDEO_TYPE:
 
 
 def extract_masks(
-    mp4_path: str, masks: Dict[int, List[DetectedGlyph]], output_dir: str
+    mp4_path: str,
+    masks: Dict[int, List[DetectedGlyph]],
+    output_dir: str,
 ) -> None:
     if not masks:
         logging.warning("No parsed data updates; no masks to export.")
         return
     basename = os.path.basename(mp4_path).rsplit(".", 1)[0]
-    output_dir = os.path.join(output_dir, basename, "masks")
+    output_dir = os.path.join(output_dir, "colmap", "masks", basename)
     os.makedirs(output_dir, exist_ok=True)
     for frame_index, glyphs in sorted(masks.items()):
-        path = os.path.join(output_dir, f"mask_{frame_index:06d}.png")
-        render_mask(glyphs).save(path)
+        frame_name = colmap_frame_name(frame_index)
+        path = os.path.join(output_dir, f"{frame_name}.png")
+        render_mask(glyphs, invert=True).save(path)
 
 
 def extract_full_frames(
-    mp4_path: str, results: Dict[int, EmbeddedAndDerivedData], output_dir: str
+    mp4_path: str,
+    results: Dict[int, EmbeddedAndDerivedData],
+    output_dir: str,
+    colmap: bool = False,
 ) -> None:
     basename = os.path.basename(mp4_path).rsplit(".", 1)[0]
-    output_dir = os.path.join(output_dir, basename)
+    if colmap:
+        output_dir = os.path.join(output_dir, "colmap", "images", basename)
+    else:
+        output_dir = os.path.join(output_dir, basename)
     frame_nums = sorted(results.keys())
     if not frame_nums:
         return
@@ -136,7 +149,7 @@ def extract_full_frames(
             vframes=len(frame_nums),
             format="image2",
             vcodec="mjpeg",
-            vsync=0,
+            fps_mode="passthrough",
         )
         .run(capture_stdout=True, quiet=True)
     )
@@ -144,9 +157,12 @@ def extract_full_frames(
         data = results[frame]
 
         input_path = os.path.join(output_dir, f"frames{str(i + 1).zfill(2)}.jpg")
-        output_path = os.path.join(
-            output_dir, data["datetime"].strftime("%Y%m%d_%H%M%S.jpg")
+        name = (
+            colmap_frame_name(frame)
+            if colmap
+            else data["datetime"].strftime("%Y%m%d_%H%M%S.jpg")
         )
+        output_path = os.path.join(output_dir, name)
         with open(input_path, "rb") as f:
             img = exif.Image(f.read())
 
@@ -388,7 +404,7 @@ def main() -> None:
             "Types of output to generate - gpx: GPX file, csv: CSV file, "
             "data_stacked_frames: Stacked frames of data region, full_frames: "
             "Full frames corresponding to data updates with EXIF data tags, "
-            "masks: Separate binary masks for detected text in data-update frames. "
+            "masks: Paired images and COLMAP-compatible masks in separate folders. "
             "If not specified, defaults to gpx"
         ),
         type=str,
@@ -496,6 +512,7 @@ def main() -> None:
         extract_full_frames(mp4_path, result, prefix)
 
     if masks:
+        extract_full_frames(mp4_path, result, prefix, colmap=True)
         extract_masks(mp4_path, mask_geometry, prefix)
 
 

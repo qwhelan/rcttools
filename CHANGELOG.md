@@ -5,7 +5,7 @@
  - Handle scenario where head unit is connected but does not have a valid GPS fix and returns (0, 0)
 
 ### New Features
- - Export separate full-resolution binary masks for detected timestamp and GPS text at parsed data-update frames with `--types masks`
+ - Export paired JPEGs and COLMAP-compatible full-resolution masks for detected timestamp and GPS text at parsed data-update frames with `--types masks`
 
 ## 0.3.0
 
