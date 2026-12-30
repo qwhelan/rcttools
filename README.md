@@ -56,6 +56,10 @@ As the least significant time digit is not impacted in its horizontal position, 
 
 This is not yet implemented, but given the head unit records a GPX file of its own, the results from this process can be cross-checked against the head unit file. One complication is that the embedded data is truncated to have one less digit in the latitude/longitude so any comparison would need to incorporate rounding.
 
+## Full-frame EXIF
+
+The `full_frames` output writes GPS tags when position or heading data is available. The RCT715 does not provide altitude, so these frames use a synthetic altitude of zero solely for COLMAP compatibility; it is not a measured elevation. GPX output is unchanged and does not include altitude.
+
  # Features in future releases
 
  - Bike/vehicle speed data

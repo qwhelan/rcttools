@@ -4,6 +4,9 @@
 ### Bug Fixes
  - Handle scenario where head unit is connected but does not have a valid GPS fix and returns (0, 0)
 
+### New Features
+ - Write a synthetic zero altitude and the mandatory GPS version in full-frame EXIF for COLMAP compatibility
+
 ## 0.3.0
 
 ### Breaking Changes
