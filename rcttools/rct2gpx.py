@@ -87,6 +87,19 @@ def transcode(mp4_path: str) -> VIDEO_TYPE:
     return np.frombuffer(out, np.uint8).reshape([-1, height, width, 3])
 
 
+def set_gps_version(img: exif.Image) -> None:
+    version = (2, 4, 0, 0)
+    if img.get("gps_version_id") is None:
+        img.gps_version_id = version[0]
+
+    # exif 1.6.1 only writes a single BYTE; GPSVersionID is four inline bytes.
+    app1 = img._segments["APP1"]
+    tag = app1.ifd_tags[0]
+    tag.tag_view.value_count = len(version)
+    offset = tag.tag_view.value_offset.__offset__
+    app1.body_bytes[offset : offset + len(version)] = bytes(version)
+
+
 def extract_full_frames(
     mp4_path: str, results: Dict[int, EmbeddedAndDerivedData], output_dir: str
 ) -> None:
@@ -120,18 +133,24 @@ def extract_full_frames(
         img.datetime_original = data["datetime"].strftime(exif.DATETIME_STR_FORMAT)
 
         lat = data["latitude"]
+        lon = data["longitude"]
+        heading = data["heading"]
+        if lat or lon or heading is not None:
+            set_gps_version(img)
+            # The RCT715 does not provide altitude; COLMAP requires a value.
+            img.gps_altitude_ref = exif.GpsAltitudeRef.ABOVE_SEA_LEVEL
+            img.gps_altitude = 0.0
+
         if lat:
             lat_dms = dec_to_dms(lat)
             img.gps_latitude = lat_dms
             img.gps_latitude_ref = "N" if lat >= 0 else "S"
 
-        lon = data["longitude"]
         if lon:
             lon_dms = dec_to_dms(lon)
             img.gps_longitude = lon_dms
             img.gps_longitude_ref = "E" if lon >= 0 else "W"
 
-        heading = data["heading"]
         if heading is not None:
             img.gps_img_direction = float(heading)
             img.gps_img_direction_ref = "T"
