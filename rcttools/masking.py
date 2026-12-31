@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Iterable, Tuple
+from typing import Iterable
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
@@ -11,6 +11,7 @@ from .common import (
     DATA_X,
     DATA_Y,
     GLYPH_HEIGHT,
+    MASK_TYPE,
     SOURCE_HEIGHT,
     SOURCE_WIDTH,
 )
@@ -25,7 +26,7 @@ class DetectedGlyph:
     y: int
 
 
-def _delimiter_mask(char: str) -> np.ndarray[Tuple[int, int], np.dtype[np.bool_]]:
+def _delimiter_mask(char: str) -> MASK_TYPE:
     mask = np.zeros((GLYPH_HEIGHT, CHAR_WIDTHS[char]), dtype=bool)
     if char == "/":
         # These delimiters have no alphabet PNG; use their observed glyph outlines.
@@ -72,18 +73,17 @@ def _delimiter_mask(char: str) -> np.ndarray[Tuple[int, int], np.dtype[np.bool_]
 def glyph_mask(char: str) -> Image.Image:
     if char in NUMBERS:
         template = NUMBERS[char]
+        mask = template.mask_2d
     elif char == "-":
         template = NEGATIVE
+        mask = template.mask_2d
     elif char == ".":
         template = NUMBERS_OR_PERIOD[char]
+        mask = template.mask_2d
     elif char in ("/", ":"):
         mask = _delimiter_mask(char)
-        return Image.fromarray(mask.astype(np.uint8) * 255).filter(
-            ImageFilter.MaxFilter(2 * MASK_MARGIN + 1)
-        )
     else:
         raise ValueError(f"No mask template for {char!r}")
-    mask = np.any(template.mask, axis=2)
     return Image.fromarray(mask.astype(np.uint8) * 255).filter(
         ImageFilter.MaxFilter(2 * MASK_MARGIN + 1)
     )

@@ -23,6 +23,7 @@ from .common import (
     FLOAT_VIDEO_TYPE,
     GLYPH_HEIGHT,
     GLYPH_Y,
+    SCORE_TYPE,
     SOURCE_HEIGHT,
     SOURCE_WIDTH,
     VIDEO_TYPE,
@@ -106,7 +107,7 @@ def transcode(mp4_path: str) -> VIDEO_TYPE:
                 "This tool currently only supports 1080p video."
             )
         raise
-    return np.frombuffer(out, np.uint8).reshape([-1, DATA_HEIGHT, DATA_WIDTH, 3])
+    return np.frombuffer(out, np.uint8).reshape(-1, DATA_HEIGHT, DATA_WIDTH, 3)
 
 
 def extract_masks(
@@ -218,13 +219,11 @@ def fast_parse(
                 561 : 561 + NUMBERS_SHAPE[1],
             ]
             / 255.0
-        )
+        ).reshape(video.shape[0], GLYPH_HEIGHT, NUMBERS_SHAPE[1], 3)
         for y_offset in y_offsets
     }
 
-    change_scores: Dict[
-        int, Dict[str, np.ndarray[Tuple[int], np.dtype[np.float32]]]
-    ] = {}
+    change_scores: Dict[int, Dict[str, SCORE_TYPE]] = {}
     best_average = 0.0
     change_df = pd.DataFrame()
     selected_y = 0
@@ -302,7 +301,7 @@ def parsed_stacked_frames(
                         ]
                         / 255.0
                     )
-                )
+                ).reshape(GLYPH_HEIGHT, width, 3)
                 for width in set(CHAR_WIDTHS[x] for x in alphabet.keys())
             }
             scores = {
