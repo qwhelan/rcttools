@@ -16,11 +16,11 @@ from .common import (
     SOURCE_HEIGHT,
     SOURCE_WIDTH,
 )
-from .text_format import DetectedGlyph as DetectedGlyph
 from .text_format import GARMIN_GLYPHS as GARMIN_GLYPHS
 from .text_format import GARMIN_MIN_GLYPH_SCORE as GARMIN_MIN_GLYPH_SCORE
 from .text_format import GARMIN_MIN_SCORE as GARMIN_MIN_SCORE
 from .text_format import GARMIN_X as GARMIN_X
+from .text_format import DetectedGlyph as DetectedGlyph
 from .text_format import GarminStateMachine
 
 MASK_MARGIN = 2
