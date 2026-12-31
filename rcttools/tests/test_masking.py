@@ -32,6 +32,7 @@ from ..masking import (
     detect_garmin,
     glyph_mask,
     render_mask,
+    stack_garmin_masks,
 )
 from ..text_format import EmbeddedData, GarminStateMachine, GlyphPosition, StateMachine
 
@@ -111,6 +112,52 @@ def test_garmin_masks_are_loaded_from_png_glyphs(char: str) -> None:
         ImageFilter.MaxFilter(5)
     )
     assert np.array_equal(np.asarray(glyph_mask(char)), np.asarray(expected))
+
+
+def test_stacked_garmin_masks_match_pngs_and_preserve_counters() -> None:
+    samples = [
+        fixture_frame("v0_20230311_205904/data_0.png"),
+        fixture_frame("v0_20230311_205904/data_6.png"),
+        fixture_frame("v1_20250601_182753/data_0.png"),
+    ]
+    assert [detect_garmin(frame)[0].y for frame in samples] == [5, 5, 4]
+    masks = stack_garmin_masks(samples)
+    assert list(masks) == list("GARMIN")
+    for char, mask in masks.items():
+        assert mask.dtype == np.bool_
+        assert mask.shape == (30, GARMIN_GLYPHS[char][1])
+        assert np.array_equal(mask, GARMIN[char].mask_2d)
+
+    assert masks["G"][22, 6] and masks["G"][22, 27]
+    assert masks["A"][16, 7] and masks["A"][22, 5]
+    assert masks["R"][5, 5] and masks["R"][23, 21]
+    assert masks["M"][4, 26] and masks["M"][22, 17]
+    assert masks["I"][25, 4]
+    assert masks["N"][3, 26] and masks["N"][17, 19] and masks["N"][23, 23]
+    assert not masks["A"][11, 14]
+    assert not masks["R"][8, 12]
+
+
+def test_garmin_mask_stacking_rejects_missing_or_unaligned_samples() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    blank = np.full_like(source, 255)
+    with pytest.raises(ValueError, match="At least two"):
+        stack_garmin_masks([source])
+    with pytest.raises(ValueError, match="sample 1"):
+        stack_garmin_masks([source, blank])
+
+
+def test_garmin_mask_stacking_aligns_samples_with_different_offsets() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    shifted = source.copy()
+    shifted[:, :200] = np.roll(shifted[:, :200], (-1, 1), axis=(0, 1))
+    assert detect_garmin(source)[0].position.x == 12
+    assert detect_garmin(shifted)[0].position.x == 13
+    assert detect_garmin(shifted)[0].y == 4
+    aligned = stack_garmin_masks([source, source])
+    mixed = stack_garmin_masks([source, shifted])
+    for char, mask in aligned.items():
+        assert np.array_equal(mask, mixed[char])
 
 
 @pytest.mark.parametrize(
