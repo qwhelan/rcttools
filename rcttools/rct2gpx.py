@@ -34,7 +34,7 @@ from .common import (
     FLOAT_FRAME_TYPE as FLOAT_FRAME_TYPE,
 )
 from .errors import UnsupportedVideoResolutionError
-from .masking import DetectedGlyph, render_mask
+from .masking import DetectedGlyph, detect_garmin, render_mask
 from .text_format import EmbeddedData as EmbeddedData
 from .text_format import StateMachine as StateMachine
 
@@ -358,6 +358,7 @@ def parsed_stacked_frames(
                     DetectedGlyph(glyph, GLYPH_Y + selected_y)
                     for glyph in state_machine.glyphs
                 ]
+                mask_geometry[int(frame_index)].extend(detect_garmin(stacked_frame))
         state_machine.reset()
 
     return result, pd.Series(summary_stats)
