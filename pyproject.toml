@@ -43,6 +43,10 @@ source-include = ["rcttools/data/*.png"]
 [tool.mypy]
 strict = true
 
+[tool.ruff.lint]
+# Preserve Ruff's pre-0.17 defaults; the workflow also enables import sorting (I).
+select = ["E4", "E7", "E9", "F"]
+
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
