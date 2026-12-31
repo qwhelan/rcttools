@@ -4,5 +4,8 @@ __pycache__
 *.mp4
 sample/*
 *.png
+!rcttools/data/speeds/*.png
+!rcttools/tests/parse_stacked_frames/**/*.png
+!rcttools/tests/parse_stacked_frames/*.png
 *.gpx
 *.csv

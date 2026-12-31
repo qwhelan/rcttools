@@ -41,12 +41,22 @@ def test_parsed_stacked_frames() -> None:
         datetime=datetime(2023, 3, 11, 12, 59, 2),
         latitude=Decimal("47.64850"),
         longitude=Decimal("-122.16449"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[{"value": 19, "unit": "MPH"}],
     )
 
     assert result[1] == EmbeddedData(
         datetime=datetime(2023, 3, 11, 12, 59, 3),
         latitude=Decimal("47.64858"),
         longitude=Decimal("-122.16449"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[{"value": 19, "unit": "MPH"}],
     )
 
 
@@ -68,4 +78,9 @@ def test_parsed_stacked_frames_v1() -> None:
         datetime=datetime(2025, 6, 1, 14, 27, 52),
         latitude=Decimal("40.81531"),
         longitude=Decimal("-73.96433"),
+        bike_speed=16,
+        bike_speed_unit="KM/H",
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[],
     )
