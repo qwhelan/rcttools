@@ -14,11 +14,72 @@ import pytest
 from PIL import Image, ImageOps
 
 from .. import rct2gpx
-from ..common import DATA_HEIGHT, DATA_WIDTH, DATA_Y, SOURCE_HEIGHT, SOURCE_WIDTH
+from ..alphabet import NUMBERS, FixedScore
+from ..common import (
+    DATA_HEIGHT,
+    DATA_WIDTH,
+    DATA_Y,
+    FLOAT_FRAME_TYPE,
+    SOURCE_HEIGHT,
+    SOURCE_WIDTH,
+    image_frame,
+)
 from ..masking import DetectedGlyph, glyph_mask, render_mask
 from ..text_format import EmbeddedData, GlyphPosition, StateMachine
 
 FIXTURES = Path(__file__).parent / "parse_stacked_frames"
+
+
+def fixture_frame(path: str) -> FLOAT_FRAME_TYPE:
+    with Image.open(FIXTURES / path) as image:
+        return image_frame(image).astype(np.float64)
+
+
+def test_image_frames_have_exact_rgb_shape_and_dtype() -> None:
+    with Image.new("RGBA", (4, 2), (12, 34, 56, 78)) as image:
+        frame = image_frame(image)
+        assert frame.shape == (2, 4, 3)
+        assert frame.dtype == np.uint8
+        assert np.array_equal(frame, np.full((2, 4, 3), (12, 34, 56), np.uint8))
+    with Image.new("L", (4, 2), 42) as image:
+        frame = image_frame(image)
+        assert frame.shape == (2, 4, 3)
+        assert frame.dtype == np.uint8
+        assert np.all(frame == 42)
+
+
+def test_character_masks_and_scores_have_exact_shapes_and_dtypes() -> None:
+    character = NUMBERS["0"]
+    assert character.array.shape == (30, 19, 3)
+    assert character.array.dtype == np.uint8
+    assert character.mask.shape == (30, 19, 3)
+    assert character.mask.dtype == np.bool_
+    assert character.mask_2d.shape == (30, 19)
+    assert character.mask_2d.dtype == np.bool_
+    assert np.array_equal(character.mask_2d, np.any(character.mask, axis=2))
+    assert character.mask_2d.any()
+    assert character.mask_4d.shape == (1, 30, 19, 3)
+    assert character.mask_4d.dtype == np.bool_
+
+    frame = character.mask.astype(np.float64)
+    video = np.stack([frame, np.zeros_like(frame)]).reshape(2, 30, 19, 3)
+    assert character.score_frame(frame) == 1.0
+    scores = character.score_video(video)
+    assert scores.shape == (2,)
+    assert scores.dtype == np.float64
+    assert np.array_equal(scores, [1.0, 0.0])
+    empty_video = video[:0].reshape(0, 30, 19, 3)
+    empty_scores = character.score_video(empty_video)
+    assert empty_scores.shape == (0,)
+    assert empty_scores.dtype == np.float64
+
+    fixed = FixedScore(0.1234567890123456)
+    assert fixed.score_frame(frame) == 0.1234567890123456
+    fixed_scores = fixed.score_video(video)
+    assert fixed_scores.shape == (2,)
+    assert fixed_scores.dtype == np.float64
+    assert np.array_equal(fixed_scores, [0.1234567890123456] * 2)
+    assert fixed.score_video(empty_video).shape == (0,)
 
 
 @pytest.mark.parametrize(
@@ -32,7 +93,7 @@ FIXTURES = Path(__file__).parent / "parse_stacked_frames"
 def test_geometry_from_stacked_frames(
     fixture: str, parity: bool, y: int, first_x: int, latitude_x: int, longitude_x: int
 ) -> None:
-    source = np.asarray(Image.open(FIXTURES / fixture)).astype(float)
+    source = fixture_frame(fixture)
     geometry: dict[int, list[DetectedGlyph]] = {}
     results, _ = rct2gpx.parsed_stacked_frames(
         StateMachine(parity), y - 5, {7: source}, geometry
@@ -166,9 +227,7 @@ def test_empty_video_or_blank_frames_do_not_crash(
 
 
 def test_failed_frame_does_not_leak_geometry() -> None:
-    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
-        float
-    )
+    source = fixture_frame("v0_20230311_205904/data_0.png")
     blank = np.full_like(source, 255)
     geometry: dict[int, list[DetectedGlyph]] = {}
     results, _ = rct2gpx.parsed_stacked_frames(
