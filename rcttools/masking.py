@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable
 
@@ -17,27 +16,15 @@ from .common import (
     SOURCE_HEIGHT,
     SOURCE_WIDTH,
 )
-from .text_format import GlyphPosition
+from .text_format import DetectedGlyph as DetectedGlyph
+from .text_format import GARMIN_GLYPHS as GARMIN_GLYPHS
+from .text_format import GARMIN_MIN_GLYPH_SCORE as GARMIN_MIN_GLYPH_SCORE
+from .text_format import GARMIN_MIN_SCORE as GARMIN_MIN_SCORE
+from .text_format import GARMIN_X as GARMIN_X
+from .text_format import GarminStateMachine
 
 MASK_MARGIN = 2
 MASK_BUFFER = 5
-GARMIN_X = 12
-GARMIN_GLYPHS = {
-    "G": (0, 30),
-    "A": (32, 30),
-    "R": (64, 28),
-    "M": (96, 31),
-    "I": (135, 8),
-    "N": (148, 30),
-}
-GARMIN_MIN_SCORE = 0.65
-GARMIN_MIN_GLYPH_SCORE = 0.5
-
-
-@dataclass(frozen=True)
-class DetectedGlyph:
-    position: GlyphPosition
-    y: int
 
 
 def _delimiter_mask(char: str) -> MASK_TYPE:
@@ -111,35 +98,8 @@ def _buffered_glyph_mask(char: str) -> Image.Image:
     return template.filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
 
 
-def detect_garmin(frame: FLOAT_FRAME_TYPE) -> list[DetectedGlyph]:
-    foreground = np.all(frame < 127.5, axis=2)
-    best_score = 0.0
-    best_position = None
-    for y in range(GLYPH_Y - 2, GLYPH_Y + 2):
-        for x in range(GARMIN_X - 2, GARMIN_X + 3):
-            intersection = union = 0
-            glyph_scores = []
-            for char, (offset, width) in GARMIN_GLYPHS.items():
-                template = GARMIN[char].mask_2d
-                region = foreground[
-                    y : y + GLYPH_HEIGHT, x + offset : x + offset + width
-                ]
-                common = np.count_nonzero(template & region)
-                combined = np.count_nonzero(template | region)
-                intersection += common
-                union += combined
-                glyph_scores.append(common / combined)
-            score = intersection / union
-            if min(glyph_scores) >= GARMIN_MIN_GLYPH_SCORE and score > best_score:
-                best_score = score
-                best_position = (x, y)
-    if best_position is None or best_score < GARMIN_MIN_SCORE:
-        return []
-    x, y = best_position
-    return [
-        DetectedGlyph(GlyphPosition("garmin", char, x + offset), y)
-        for char, (offset, _) in GARMIN_GLYPHS.items()
-    ]
+def detect_garmin(frame: FLOAT_FRAME_TYPE, y: int = GLYPH_Y) -> list[DetectedGlyph]:
+    return GarminStateMachine(y=y).detect(frame)
 
 
 def render_mask(
