@@ -33,7 +33,7 @@ from ..masking import (
     glyph_mask,
     render_mask,
 )
-from ..text_format import EmbeddedData, GlyphPosition, StateMachine
+from ..text_format import EmbeddedData, GarminStateMachine, GlyphPosition, StateMachine
 
 FIXTURES = Path(__file__).parent / "parse_stacked_frames"
 
@@ -225,6 +225,47 @@ def test_garmin_detection_tracks_small_offsets(dx: int, dy: int) -> None:
     assert all(g.y == 5 + dy for g in glyphs)
 
 
+def test_garmin_state_machine_scores_expected_glyphs_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    state = StateMachine()
+    assert state.get_next_offset() == 214
+    glyphs = state.detect_garmin(source)
+    assert calls == list("GARMIN")
+    assert [g.position.x for g in glyphs] == [12, 44, 76, 108, 147, 160]
+    assert state.get_next_offset() == 214
+    assert state.glyphs == []
+
+
+def test_garmin_state_machine_uses_anchor_only_for_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = np.roll(source[:, :200], (1, -1), axis=(0, 1))
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    glyphs = StateMachine().detect_garmin(source)
+    assert [g.position.x for g in glyphs] == [11, 43, 75, 107, 146, 159]
+    assert all(g.y == 6 for g in glyphs)
+    assert calls[:-5] == ["G"] * 20
+    assert calls[-5:] == list("ARMIN")
+
+
 def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
     source = fixture_frame("v0_20230311_205904/data_0.png")
     blank = np.full_like(source, 255)
@@ -236,6 +277,37 @@ def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
     assert not detect_garmin(source)
 
 
+def test_garmin_state_machine_rejects_blank_without_scoring_other_glyphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = 255
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    assert not StateMachine().detect_garmin(source)
+    assert calls == ["G"] * 20
+
+
+def test_garmin_state_machine_resets_glyphs_between_frames() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    state = StateMachine()
+    assert len(state.detect_garmin(source)) == 6
+    blank = np.full_like(source, 255)
+    assert not state.detect_garmin(blank)
+    assert state.garmin.glyphs == []
+    partial = source.copy()
+    partial[:, 155:200] = 255
+    assert not state.detect_garmin(partial)
+    assert state.garmin.glyphs == []
+    assert len(state.detect_garmin(source)) == 6
+
+
 def test_parsed_data_without_garmin_does_not_mask_branding() -> None:
     source = fixture_frame("v0_20230311_205904/data_0.png")
     source[:, :200] = 255
@@ -244,6 +316,21 @@ def test_parsed_data_without_garmin_does_not_mask_branding() -> None:
     assert list(results) == [7]
     assert not any(g.position.field == "garmin" for g in geometry[7])
     assert not np.any(np.asarray(render_mask(geometry[7]))[:, :200])
+
+
+def test_parsed_data_without_masks_does_not_detect_garmin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+
+    def unexpected(
+        state: StateMachine, frame: FLOAT_FRAME_TYPE, y: int
+    ) -> list[DetectedGlyph]:
+        pytest.fail("GARMIN should not be detected without mask output")
+
+    monkeypatch.setattr(StateMachine, "detect_garmin", unexpected)
+    results, _ = rct2gpx.parsed_stacked_frames(StateMachine(), 0, {7: source})
+    assert list(results) == [7]
 
 
 def test_delimiter_masks_are_not_bounding_boxes() -> None:
