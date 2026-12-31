@@ -44,6 +44,13 @@ def fixture_frame(path: str) -> FLOAT_FRAME_TYPE:
         return image_frame(image).astype(np.float64)
 
 
+def garmin_video_frame(path: str, y: int) -> FLOAT_FRAME_TYPE:
+    crop = fixture_frame(path)
+    frame = np.full((DATA_HEIGHT, DATA_WIDTH, 3), 255, dtype=np.float64)
+    frame[y : y + 30, 12:190] = crop
+    return frame
+
+
 def test_image_frames_have_exact_rgb_shape_and_dtype() -> None:
     with Image.new("RGBA", (4, 2), (12, 34, 56, 78)) as image:
         frame = image_frame(image)
@@ -119,8 +126,10 @@ def test_stacked_garmin_masks_match_pngs_and_preserve_counters() -> None:
         fixture_frame("v0_20230311_205904/data_0.png"),
         fixture_frame("v0_20230311_205904/data_6.png"),
         fixture_frame("v1_20250601_182753/data_0.png"),
+        garmin_video_frame("garmin_v0.png", 5),
+        garmin_video_frame("garmin_v1.png", 4),
     ]
-    assert [detect_garmin(frame)[0].y for frame in samples] == [5, 5, 4]
+    assert [detect_garmin(frame)[0].y for frame in samples] == [5, 5, 4, 5, 4]
     masks = stack_garmin_masks(samples)
     assert list(masks) == list("GARMIN")
     for char, mask in masks.items():
@@ -134,8 +143,27 @@ def test_stacked_garmin_masks_match_pngs_and_preserve_counters() -> None:
     assert masks["M"][4, 26] and masks["M"][22, 17]
     assert masks["I"][25, 4]
     assert masks["N"][3, 26] and masks["N"][17, 19] and masks["N"][23, 23]
+    assert masks["G"][3, 9] and masks["A"][10, 12] and masks["R"][5, 19]
+    assert masks["M"][9, 21] and masks["I"][4, 5] and masks["N"][21, 20]
     assert not masks["A"][11, 14]
     assert not masks["R"][8, 12]
+
+
+@pytest.mark.parametrize("fixture,y", [("garmin_v0.png", 5), ("garmin_v1.png", 4)])
+def test_garmin_masks_fit_real_video_samples(fixture: str, y: int) -> None:
+    source = garmin_video_frame(fixture, y)
+    glyphs = detect_garmin(source)
+    assert [glyph.position.char for glyph in glyphs] == list("GARMIN")
+    for glyph in glyphs:
+        char = glyph.position.char
+        x = glyph.position.x
+        width = GARMIN_GLYPHS[char][1]
+        foreground = np.all(source[y : y + 30, x : x + width] < 127.5, axis=2)
+        mask = GARMIN[char].mask_2d
+        assert (
+            np.count_nonzero(mask & foreground) / np.count_nonzero(mask | foreground)
+            >= 0.94
+        )
 
 
 def test_garmin_mask_stacking_rejects_missing_or_unaligned_samples() -> None:
