@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, TypedDict
 
+import numpy as np
+
 from .alphabet import (
+    GARMIN,
     NEGATIVE_NUMBERS_OR_PERIOD,
     NEGATIVE_OR_NOTHING,
     NEGATIVE_OR_NUMBER,
@@ -11,7 +14,16 @@ from .alphabet import (
     NUMBERS_OR_PERIOD,
     Character,
 )
-from .common import CHAR_WIDTHS, GLYPH_X
+from .common import CHAR_WIDTHS, FLOAT_FRAME_TYPE, GLYPH_HEIGHT, GLYPH_X, GLYPH_Y
+
+GARMIN_X = 12
+GARMIN_GLYPHS = {
+    char: (offset, GARMIN[char].array.shape[1])
+    for char, offset in zip("GARMIN", (0, 32, 64, 96, 135, 148))
+}
+GARMIN_MIN_SCORE = 0.65
+GARMIN_MIN_GLYPH_SCORE = 0.5
+GARMIN_ALIGNMENT_SCORE = 0.8
 
 
 class EmbeddedData(TypedDict):
@@ -25,6 +37,105 @@ class GlyphPosition:
     field: str
     char: str
     x: int
+
+
+@dataclass(frozen=True)
+class DetectedGlyph:
+    position: GlyphPosition
+    y: int
+
+
+class GarminStateMachine:
+    def __init__(self, x: int = GARMIN_X, y: int = GLYPH_Y) -> None:
+        self.reset(x, y)
+
+    def reset(self, x: int, y: int) -> None:
+        self.x = x
+        self.y = y
+        self.position = 0
+        self.glyphs: list[DetectedGlyph] = []
+
+    def get_alphabet(self) -> dict[str, Character]:
+        if self.is_complete():
+            return {}
+        char = "GARMIN"[self.position]
+        return {char: GARMIN[char]}
+
+    def get_next_offset(self) -> int:
+        char = "GARMIN"[self.position]
+        return self.x + GARMIN_GLYPHS[char][0]
+
+    def append(self, char: str) -> None:
+        if char not in self.get_alphabet():
+            raise ValueError(f"Unexpected GARMIN character: {char!r}")
+        self.glyphs.append(
+            DetectedGlyph(GlyphPosition("garmin", char, self.get_next_offset()), self.y)
+        )
+        self.position += 1
+
+    def is_complete(self) -> bool:
+        return self.position == len(GARMIN_GLYPHS)
+
+    @staticmethod
+    def score_glyph(
+        frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int
+    ) -> tuple[int, int]:
+        template = GARMIN[char].mask_2d
+        width = template.shape[1]
+        region = np.all(
+            frame[y : y + GLYPH_HEIGHT, x : x + width] < 127.5, axis=2
+        ).reshape(GLYPH_HEIGHT, width)
+        return int(np.count_nonzero(template & region)), int(
+            np.count_nonzero(template | region)
+        )
+
+    def detect(self, frame: FLOAT_FRAME_TYPE) -> list[DetectedGlyph]:
+        expected_x, expected_y = self.x, self.y
+        if frame.shape[1] < expected_x + GARMIN_GLYPHS["N"][0] + GARMIN_GLYPHS["N"][1]:
+            return []
+        best_common, best_combined = self.score_glyph(
+            frame, "G", expected_x, expected_y
+        )
+        best_score = best_common / best_combined
+        best_position = (expected_x, expected_y)
+        if best_score < GARMIN_ALIGNMENT_SCORE:
+            for dy in range(-2, 2):
+                for dx in range(-2, 3):
+                    if dx == dy == 0:
+                        continue
+                    x, y = expected_x + dx, expected_y + dy
+                    if y < 0 or y + GLYPH_HEIGHT > frame.shape[0]:
+                        continue
+                    common, combined = self.score_glyph(frame, "G", x, y)
+                    score = common / combined
+                    if score > best_score:
+                        best_score = score
+                        best_common, best_combined = common, combined
+                        best_position = (x, y)
+        if best_score < GARMIN_MIN_GLYPH_SCORE:
+            return []
+
+        self.reset(*best_position)
+        intersection = union = 0
+        while not self.is_complete():
+            alphabet = self.get_alphabet()
+            char = next(iter(alphabet))
+            if char == "G":
+                common, combined = best_common, best_combined
+            else:
+                common, combined = self.score_glyph(
+                    frame, char, self.get_next_offset(), self.y
+                )
+            if common / combined < GARMIN_MIN_GLYPH_SCORE:
+                self.glyphs.clear()
+                return []
+            intersection += common
+            union += combined
+            self.append(char)
+        if intersection / union < GARMIN_MIN_SCORE:
+            self.glyphs.clear()
+            return []
+        return self.glyphs
 
 
 class ValueStateMachine:
@@ -173,6 +284,7 @@ class StateMachine:
         self.parity_bit = 1
         self.cumulative_offset = 0
         self.glyphs: List[GlyphPosition] = []
+        self.garmin = GarminStateMachine()
 
     def get_alphabet(self) -> dict[str, Character]:
         implicit: List[Tuple[str, int]] = []
@@ -215,6 +327,12 @@ class StateMachine:
         self.objects[self.current_object].append(char, offset)
         self.is_complete()
 
+    def detect_garmin(
+        self, frame: FLOAT_FRAME_TYPE, y: int = GLYPH_Y
+    ) -> list[DetectedGlyph]:
+        self.garmin.reset(GARMIN_X, y)
+        return self.garmin.detect(frame)
+
     def is_complete(self) -> bool:
         if (
             self.current_object < len(self.objects)
@@ -231,6 +349,7 @@ class StateMachine:
         self.cumulative_offset = 0
         self.parity_bit = 1
         self.glyphs = []
+        self.garmin.reset(GARMIN_X, GLYPH_Y)
         for obj in self.objects:
             obj.reset()
 
