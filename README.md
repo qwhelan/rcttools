@@ -2,7 +2,7 @@
 
 rct2gpx is a command line tool for extracting data from Garmin Varia RCT715 rear radar/camera devices. The video files created by this device have data embedded in the footage and are not in a machine readable format.
 
-This tool attempts to extract time and GPS coordinates into a GPX file to allow better processing of the footage. Bike speed and approaching vehicle speed will be added in a future release.
+This tool extracts time and GPS coordinates into a GPX file to allow better processing of the footage. It also detects optional bicycle and approaching-vehicle speeds and preserves their original units.
 
 # Extraction Process
 
@@ -52,9 +52,15 @@ As the least significant time digit is not impacted in its horizontal position, 
 
  In general, a score of ~0.95 is expected from a good quality match; a score of less than 0.8 indicates no good match (likely no data whatsoever).
 
+ ## Speed data
+
+ The optional speed overlay is detected separately from the timestamp and coordinates. A leading bicycle icon and a leading side-profile car identify the corresponding readings. Digits share the existing PNGs and masks with timestamp and GPS data; units and icons have separate PNGs. The vehicle speed remains identified as the second reading after a recognized bicycle speed, or as a standalone reading in the right-hand vehicle position, even when the car icon disappears after a vehicle passes. Both `MPH` and `KM/H` are preserved as displayed, and zero is a valid speed. Missing readings are returned as `None` in `bike_speed` and `vehicle_speed` (with corresponding `bike_speed_unit` and `vehicle_speed_unit`). If an overlay has no recognizable icon and its readings cannot be identified by position, they are returned in `speeds` as `{"value": 19, "unit": "MPH"}` entries rather than guessing which vehicle they describe.
+
+ CSV includes `bike_speed`, `bike_speed_unit`, `vehicle_speed`, `vehicle_speed_unit`, and `speeds`; unidentified readings are rendered as `19 MPH` or `19 MPH; 16 KM/H`. GPX 1.1 includes namespaced `rcttools:bike_speed`, `rcttools:vehicle_speed`, and `rcttools:speed` elements (for unidentified readings), each with a `unit` attribute. The standard Garmin track-point extension `gpxtpx:speed` is in meters per second and is set only when a bicycle speed is identified.
+
  ## Masks and COLMAP reconstruction
 
- Use `--types masks` to export paired JPEGs and binary PNG masks for the detected GARMIN branding, timestamp, and GPS coordinates, without modifying the source video or any extracted images. The command exports both, so `full_frames` is not needed unless you also want the separate timestamp-named JPEGs.
+ Use `--types masks` to export paired JPEGs and binary PNG masks for the detected GARMIN branding, timestamp, GPS coordinates, and speed overlay, without modifying the source video or any extracted images. The command exports both, so `full_frames` is not needed unless you also want the separate timestamp-named JPEGs.
 
  ```
  rct2gpx footage.mp4 --types masks --output-directory output
@@ -67,9 +73,9 @@ As the least significant time digit is not impacted in its horizontal position, 
  output/colmap/masks/footage/frame_000123.jpg.png
  ```
 
- The mask filename is the **full image filename plus `.png`**, as required by COLMAP; no duplicate mask is written. `000123` is the zero-based source frame index, padded to at least six digits; the `frame_index` column in CSV output can map a frame to its data update. The JPEGs retain GPS/date EXIF tags. Multiple videos can share the same `output` directory: their basenames are kept as matching subdirectories under `images` and `masks`, so use distinct video basenames.
+ The mask filename is the **full image filename plus `.png`**, as required by COLMAP; no duplicate mask is written. `000123` is the zero-based source frame index, padded to at least six digits; the `frame_index` column in CSV output can map a frame to its data update. The JPEGs retain GPS/date EXIF tags and include the GPS speed tag when a bicycle speed is identified. Multiple videos can share the same `output` directory: their basenames are kept as matching subdirectories under `images` and `masks`, so use distinct video basenames.
 
- Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: white (`255`) where features are allowed and black (`0`) on detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing plus a five-pixel output buffer, rather than filling whole field boxes. The lower-left GARMIN wordmark is detected separately from the data and masked when present; if it is absent, that region remains white. The data fields currently recognized by the parser are the timestamp and coordinates; bike/vehicle speed and other unparsed text are not included. Images and masks are emitted only for successfully parsed data-update frames; no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX or CSV; omit `--types` to retain the default GPX output. It does not inpaint or obscure the video or JPEGs.
+ Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: white (`255`) where features are allowed and black (`0`) on detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing plus a five-pixel output buffer, rather than filling whole field boxes. The lower-left GARMIN wordmark and any detected speed digits, units, and icons are masked when present; absent overlay regions remain white. The data fields currently recognized by the parser are the timestamp, coordinates, and speeds; other unparsed text is not included. Images and masks are emitted only for successfully parsed data-update frames; no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX or CSV; omit `--types` to retain the default GPX output. It does not inpaint or obscure the video or JPEGs.
 
  Run feature extraction against the separate directories, then match and reconstruct:
 
@@ -89,7 +95,7 @@ As the least significant time digit is not impacted in its horizontal position, 
    --output_path output/colmap/sparse
  ```
 
- The example uses CPU feature extraction and matching; omit the `use_gpu 0` options if your COLMAP build supports GPU acceleration. COLMAP's sequential matcher is a starting point for ordered video frames; `exhaustive_matcher` can be useful for short clips or revisited locations. The current export samples only detected data updates (about 1 Hz), not every video frame. Fast motion or sparse overlap can make that insufficient for reconstruction; higher-rate still extraction is not currently provided. The masks only exclude text recognized by rcttools (GARMIN branding, timestamp, and GPS), not unparsed on-screen fields. See the [COLMAP tutorial](https://colmap.github.io/tutorial.html) for dense reconstruction and camera settings.
+ The example uses CPU feature extraction and matching; omit the `use_gpu 0` options if your COLMAP build supports GPU acceleration. COLMAP's sequential matcher is a starting point for ordered video frames; `exhaustive_matcher` can be useful for short clips or revisited locations. The current export samples only detected data updates (about 1 Hz), not every video frame. Fast motion or sparse overlap can make that insufficient for reconstruction; higher-rate still extraction is not currently provided. The masks only exclude text recognized by rcttools (GARMIN branding, timestamp, GPS, and speed), not unparsed on-screen fields. See the [COLMAP tutorial](https://colmap.github.io/tutorial.html) for dense reconstruction and camera settings.
 
  ## Validation
 
@@ -97,7 +103,6 @@ This is not yet implemented, but given the head unit records a GPX file of its o
 
  # Features in future releases
 
- - Bike/vehicle speed data
  - GPX validation against head unit
  - Concatenation of data for sequential video files
 

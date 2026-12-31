@@ -216,10 +216,14 @@ def test_geometry_from_stacked_frames(
     assert {g.position.x for g in glyphs if g.position.field == "longitude"} >= {
         longitude_x
     }
-    assert sum(g.position.char == "/" for g in glyphs) == 2
+    assert (
+        sum(g.position.char == "/" and g.position.field == "datetime" for g in glyphs)
+        == 2
+    )
     assert sum(g.position.char == ":" for g in glyphs) == 2
     assert sum(g.position.char == "." for g in glyphs) == 2
-    assert all(g.y == y and g.position.char not in ("", " ") for g in glyphs)
+    assert all(g.position.char not in ("", " ") for g in glyphs)
+    assert all(g.y == y for g in glyphs)
 
     mask = np.asarray(render_mask(glyphs))
     assert mask.shape == (SOURCE_HEIGHT, SOURCE_WIDTH)
@@ -234,7 +238,7 @@ def test_geometry_from_stacked_frames(
     assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, 12:192])
 
     for glyph in glyphs:
-        if glyph.position.char not in ("/", ":"):
+        if glyph.position.field != "datetime" or glyph.position.char not in ("/", ":"):
             continue
         x = glyph.position.x
         foreground = source[y : y + 30, x : x + 14, 0] < 150
@@ -579,6 +583,11 @@ def test_cli_masks_are_opt_in_and_separate_from_full_frames(
                 datetime=datetime(2025, 6, 1, 14, 27, 52),
                 latitude=Decimal("40.81531"),
                 longitude=Decimal("-73.96433"),
+                bike_speed=None,
+                bike_speed_unit=None,
+                vehicle_speed=None,
+                vehicle_speed_unit=None,
+                speeds=[],
             )
         }, pd.Series(dtype=float)
 
@@ -636,6 +645,11 @@ def test_masks_cli_exports_only_paired_outputs(
         datetime=datetime(2025, 6, 1, 14, 27, 52),
         latitude=Decimal("40.81531"),
         longitude=Decimal("-73.96433"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[],
     )
 
     def parse(
@@ -714,6 +728,11 @@ def test_default_still_writes_only_gpx(
                 datetime=datetime(2025, 6, 1, 14, 27, 52),
                 latitude=Decimal("40.81531"),
                 longitude=Decimal("-73.96433"),
+                bike_speed=None,
+                bike_speed_unit=None,
+                vehicle_speed=None,
+                vehicle_speed_unit=None,
+                speeds=[],
             )
         }, pd.Series(dtype=float)
 
