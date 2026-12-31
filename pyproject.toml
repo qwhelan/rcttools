@@ -38,7 +38,7 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = "rcttools"
 module-root = ""
-source-include = ["rcttools/data/*.png"]
+source-include = ["rcttools/data/*.png", "rcttools/data/garmin/*.png"]
 
 [tool.mypy]
 strict = true

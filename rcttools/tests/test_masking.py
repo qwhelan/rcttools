@@ -5,16 +5,17 @@ import subprocess
 import sys
 from datetime import datetime
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
 
 import ffmpeg  # type: ignore[import-untyped]
 import numpy as np
 import pandas as pd
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from .. import rct2gpx
-from ..alphabet import NUMBERS, FixedScore
+from ..alphabet import GARMIN, NUMBERS, FixedScore
 from ..common import (
     DATA_HEIGHT,
     DATA_WIDTH,
@@ -24,8 +25,16 @@ from ..common import (
     SOURCE_WIDTH,
     image_frame,
 )
-from ..masking import DetectedGlyph, glyph_mask, render_mask
-from ..text_format import EmbeddedData, GlyphPosition, StateMachine
+from ..masking import (
+    GARMIN_GLYPHS,
+    MASK_BUFFER,
+    DetectedGlyph,
+    detect_garmin,
+    glyph_mask,
+    render_mask,
+    stack_garmin_masks,
+)
+from ..text_format import EmbeddedData, GarminStateMachine, GlyphPosition, StateMachine
 
 FIXTURES = Path(__file__).parent / "parse_stacked_frames"
 
@@ -33,6 +42,13 @@ FIXTURES = Path(__file__).parent / "parse_stacked_frames"
 def fixture_frame(path: str) -> FLOAT_FRAME_TYPE:
     with Image.open(FIXTURES / path) as image:
         return image_frame(image).astype(np.float64)
+
+
+def garmin_video_frame(path: str, y: int) -> FLOAT_FRAME_TYPE:
+    crop = fixture_frame(path)
+    frame = np.full((DATA_HEIGHT, DATA_WIDTH, 3), 255, dtype=np.float64)
+    frame[y : y + 30, 12:190] = crop
+    return frame
 
 
 def test_image_frames_have_exact_rgb_shape_and_dtype() -> None:
@@ -82,6 +98,96 @@ def test_character_masks_and_scores_have_exact_shapes_and_dtypes() -> None:
     assert fixed.score_video(empty_video).shape == (0,)
 
 
+@pytest.mark.parametrize("char", "GARMIN")
+def test_garmin_masks_are_loaded_from_png_glyphs(char: str) -> None:
+    asset = (
+        files("rcttools").joinpath("data").joinpath("garmin").joinpath(f"{char}.png")
+    )
+    with asset.open("rb") as stream, Image.open(stream) as image:
+        assert image.mode == "RGB"
+        assert image.size == (GARMIN_GLYPHS[char][1], 30)
+        pixels = np.asarray(image)
+        assert np.array_equal(pixels[:, :, 0], pixels[:, :, 1])
+        assert np.array_equal(pixels[:, :, 0], pixels[:, :, 2])
+        assert set(np.unique(pixels)) == {0, 255}
+        assert np.array_equal(GARMIN[char].mask_2d, pixels[:, :, 0] == 0)
+        assert GARMIN[char].mask_2d.any()
+        assert not GARMIN[char].mask_2d[:2].any()
+        assert not GARMIN[char].mask_2d[27:].any()
+
+    expected = Image.fromarray(GARMIN[char].mask_2d.astype(np.uint8) * 255).filter(
+        ImageFilter.MaxFilter(5)
+    )
+    assert np.array_equal(np.asarray(glyph_mask(char)), np.asarray(expected))
+
+
+def test_stacked_garmin_masks_match_pngs_and_preserve_counters() -> None:
+    samples = [
+        fixture_frame("v0_20230311_205904/data_0.png"),
+        fixture_frame("v0_20230311_205904/data_6.png"),
+        fixture_frame("v1_20250601_182753/data_0.png"),
+        garmin_video_frame("garmin_v0.png", 5),
+        garmin_video_frame("garmin_v1.png", 4),
+    ]
+    assert [detect_garmin(frame)[0].y for frame in samples] == [5, 5, 4, 5, 4]
+    masks = stack_garmin_masks(samples)
+    assert list(masks) == list("GARMIN")
+    for char, mask in masks.items():
+        assert mask.dtype == np.bool_
+        assert mask.shape == (30, GARMIN_GLYPHS[char][1])
+        assert np.array_equal(mask, GARMIN[char].mask_2d)
+
+    assert masks["G"][22, 6] and masks["G"][22, 27]
+    assert masks["A"][16, 7] and masks["A"][22, 5]
+    assert masks["R"][5, 5] and masks["R"][23, 21]
+    assert masks["M"][4, 26] and masks["M"][22, 17]
+    assert masks["I"][25, 4]
+    assert masks["N"][3, 26] and masks["N"][17, 19] and masks["N"][23, 23]
+    assert masks["G"][3, 9] and masks["A"][10, 12] and masks["R"][5, 19]
+    assert masks["M"][9, 21] and masks["I"][4, 5] and masks["N"][21, 20]
+    assert not masks["A"][11, 14]
+    assert not masks["R"][8, 12]
+
+
+@pytest.mark.parametrize("fixture,y", [("garmin_v0.png", 5), ("garmin_v1.png", 4)])
+def test_garmin_masks_fit_real_video_samples(fixture: str, y: int) -> None:
+    source = garmin_video_frame(fixture, y)
+    glyphs = detect_garmin(source)
+    assert [glyph.position.char for glyph in glyphs] == list("GARMIN")
+    for glyph in glyphs:
+        char = glyph.position.char
+        x = glyph.position.x
+        width = GARMIN_GLYPHS[char][1]
+        foreground = np.all(source[y : y + 30, x : x + width] < 127.5, axis=2)
+        mask = GARMIN[char].mask_2d
+        assert (
+            np.count_nonzero(mask & foreground) / np.count_nonzero(mask | foreground)
+            >= 0.94
+        )
+
+
+def test_garmin_mask_stacking_rejects_missing_or_unaligned_samples() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    blank = np.full_like(source, 255)
+    with pytest.raises(ValueError, match="At least two"):
+        stack_garmin_masks([source])
+    with pytest.raises(ValueError, match="sample 1"):
+        stack_garmin_masks([source, blank])
+
+
+def test_garmin_mask_stacking_aligns_samples_with_different_offsets() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    shifted = source.copy()
+    shifted[:, :200] = np.roll(shifted[:, :200], (-1, 1), axis=(0, 1))
+    assert detect_garmin(source)[0].position.x == 12
+    assert detect_garmin(shifted)[0].position.x == 13
+    assert detect_garmin(shifted)[0].y == 4
+    aligned = stack_garmin_masks([source, source])
+    mixed = stack_garmin_masks([source, shifted])
+    for char, mask in aligned.items():
+        assert np.array_equal(mask, mixed[char])
+
+
 @pytest.mark.parametrize(
     "fixture,parity,y,first_x,latitude_x,longitude_x",
     [
@@ -101,6 +207,9 @@ def test_geometry_from_stacked_frames(
     assert list(results) == [7]
     glyphs = geometry[7]
     assert glyphs[0] == DetectedGlyph(GlyphPosition("datetime", "2", first_x), y)
+    assert [g.position.char for g in glyphs if g.position.field == "garmin"] == list(
+        "GARMIN"
+    )
     assert {g.position.x for g in glyphs if g.position.field == "latitude"} >= {
         latitude_x
     }
@@ -115,10 +224,14 @@ def test_geometry_from_stacked_frames(
     mask = np.asarray(render_mask(glyphs))
     assert mask.shape == (SOURCE_HEIGHT, SOURCE_WIDTH)
     assert set(np.unique(mask)) == {0, 255}
-    assert not np.any(mask[: DATA_Y + y - 2])
-    assert not np.any(mask[DATA_Y + y + 32 :])
-    assert not np.any(mask[:, : first_x - 2])
+    assert not np.any(mask[: DATA_Y + y - MASK_BUFFER])
+    assert not np.any(mask[DATA_Y + y + 35 :])
+    assert not np.any(mask[:, :7])
+    assert np.any(mask[:, 7])
+    assert not np.any(mask[:, 195 : first_x - 4])
     assert not np.any(mask[:, 590])  # Gap between timestamp and latitude.
+    assert np.any(mask[:, 105])  # The buffer bridges R and M.
+    assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, 12:192])
 
     for glyph in glyphs:
         if glyph.position.char not in ("/", ":"):
@@ -130,6 +243,169 @@ def test_geometry_from_stacked_frames(
         assert np.sum(foreground & expected) / np.sum(foreground) >= 0.9
         assert not expected[15, 0]
     assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, first_x : first_x + 19])
+
+
+@pytest.mark.parametrize(
+    "fixture,y",
+    [
+        ("v0_20230311_205904/data_0.png", 5),
+        ("v0_20230311_205904/data_6.png", 5),
+        ("v1_20250601_182753/data_0.png", 4),
+    ],
+)
+def test_garmin_detection_and_mask_follow_the_logo(fixture: str, y: int) -> None:
+    source = fixture_frame(fixture)
+    glyphs = detect_garmin(source)
+    assert [g.position.char for g in glyphs] == list("GARMIN")
+    assert [g.position.x for g in glyphs] == [12, 44, 76, 108, 147, 160]
+    assert all(g.position.field == "garmin" and g.y == y for g in glyphs)
+
+    mask = np.asarray(render_mask(glyphs))
+    assert set(np.unique(mask)) == {0, 255}
+    assert not np.any(mask[: DATA_Y + y - MASK_BUFFER])
+    assert np.any(mask[DATA_Y + y - MASK_BUFFER])
+    assert not np.any(mask[DATA_Y + y + 34 :])
+    assert np.any(mask[DATA_Y + y + 33])
+    assert not np.any(mask[:, :7])
+    assert np.any(mask[:, 7])
+    assert not np.any(mask[:, 195:])
+    assert np.any(mask[:, 194])
+    assert np.any(mask[:, 105])
+
+    for glyph in glyphs:
+        char = glyph.position.char
+        x = glyph.position.x
+        width = GARMIN_GLYPHS[char][1]
+        foreground = source[y : y + 30, x : x + width, 0] < 150
+        assert foreground.any()
+        masked = mask[DATA_Y + y : DATA_Y + y + 30, x : x + width] > 0
+        assert np.all(masked[foreground])
+        if char == "A":
+            assert not np.all(masked)
+
+
+@pytest.mark.parametrize("dx,dy", [(-1, 1), (1, -1)])
+def test_garmin_detection_tracks_small_offsets(dx: int, dy: int) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = np.roll(source[:, :200], (dy, dx), axis=(0, 1))
+    glyphs = detect_garmin(source)
+    assert [g.position.x for g in glyphs] == [
+        12 + dx,
+        44 + dx,
+        76 + dx,
+        108 + dx,
+        147 + dx,
+        160 + dx,
+    ]
+    assert all(g.y == 5 + dy for g in glyphs)
+
+
+def test_garmin_state_machine_scores_expected_glyphs_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    state = StateMachine()
+    assert state.get_next_offset() == 214
+    glyphs = state.detect_garmin(source)
+    assert calls == list("GARMIN")
+    assert [g.position.x for g in glyphs] == [12, 44, 76, 108, 147, 160]
+    assert state.get_next_offset() == 214
+    assert state.glyphs == []
+
+
+def test_garmin_state_machine_uses_anchor_only_for_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = np.roll(source[:, :200], (1, -1), axis=(0, 1))
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    glyphs = StateMachine().detect_garmin(source)
+    assert [g.position.x for g in glyphs] == [11, 43, 75, 107, 146, 159]
+    assert all(g.y == 6 for g in glyphs)
+    assert calls[:-5] == ["G"] * 20
+    assert calls[-5:] == list("ARMIN")
+
+
+def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    blank = np.full_like(source, 255)
+    assert not detect_garmin(blank)
+    assert not detect_garmin(source[:, ::-1].reshape(source.shape))
+    blank[:, :190] = 0
+    assert not detect_garmin(blank)
+    source[:, 155:200] = 255
+    assert not detect_garmin(source)
+
+
+def test_garmin_state_machine_rejects_blank_without_scoring_other_glyphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = 255
+    calls: list[str] = []
+    score_glyph = GarminStateMachine.score_glyph
+
+    def score(frame: FLOAT_FRAME_TYPE, char: str, x: int, y: int) -> tuple[int, int]:
+        calls.append(char)
+        return score_glyph(frame, char, x, y)
+
+    monkeypatch.setattr(GarminStateMachine, "score_glyph", staticmethod(score))
+    assert not StateMachine().detect_garmin(source)
+    assert calls == ["G"] * 20
+
+
+def test_garmin_state_machine_resets_glyphs_between_frames() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    state = StateMachine()
+    assert len(state.detect_garmin(source)) == 6
+    blank = np.full_like(source, 255)
+    assert not state.detect_garmin(blank)
+    assert state.garmin.glyphs == []
+    partial = source.copy()
+    partial[:, 155:200] = 255
+    assert not state.detect_garmin(partial)
+    assert state.garmin.glyphs == []
+    assert len(state.detect_garmin(source)) == 6
+
+
+def test_parsed_data_without_garmin_does_not_mask_branding() -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+    source[:, :200] = 255
+    geometry: dict[int, list[DetectedGlyph]] = {}
+    results, _ = rct2gpx.parsed_stacked_frames(StateMachine(), 0, {7: source}, geometry)
+    assert list(results) == [7]
+    assert not any(g.position.field == "garmin" for g in geometry[7])
+    assert not np.any(np.asarray(render_mask(geometry[7]))[:, :200])
+
+
+def test_parsed_data_without_masks_does_not_detect_garmin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = fixture_frame("v0_20230311_205904/data_0.png")
+
+    def unexpected(
+        state: StateMachine, frame: FLOAT_FRAME_TYPE, y: int
+    ) -> list[DetectedGlyph]:
+        pytest.fail("GARMIN should not be detected without mask output")
+
+    monkeypatch.setattr(StateMachine, "detect_garmin", unexpected)
+    results, _ = rct2gpx.parsed_stacked_frames(StateMachine(), 0, {7: source})
+    assert list(results) == [7]
 
 
 def test_delimiter_masks_are_not_bounding_boxes() -> None:
@@ -152,10 +428,36 @@ def test_render_clips_and_unions_overlapping_glyphs() -> None:
     mask = render_mask(glyphs, width=20, height=DATA_Y + 28)
     result = np.asarray(mask)
     assert result.shape == (DATA_Y + 28, 20)
-    assert not np.any(result[: DATA_Y - 2])
-    expected = np.asarray(glyph_mask("0"))[:, 2:19]
-    assert np.array_equal(result[DATA_Y - 2 :, :17], expected)
-    assert not np.any(result[:, 17:])
+    assert not np.any(result[: DATA_Y - 7])
+    expected = np.asarray(glyph_mask("0"))
+    padded = np.pad(expected, MASK_BUFFER)
+    dilated = np.asarray(
+        Image.fromarray(padded).filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
+    )
+    assert np.array_equal(result[DATA_Y - 7 :, :], dilated[:35, 7:27])
+
+
+def test_render_adds_five_pixel_buffer_around_glyph_edges() -> None:
+    glyph = DetectedGlyph(GlyphPosition("datetime", ":", 100), 5)
+    rendered = np.asarray(render_mask([glyph]))
+    template = np.asarray(glyph_mask(":"))
+    assert MASK_BUFFER == 5
+    padded = np.pad(template, MASK_BUFFER)
+    dilated = np.asarray(
+        Image.fromarray(padded).filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
+    )
+    assert np.array_equal(
+        rendered[
+            DATA_Y + 5 - MASK_BUFFER : DATA_Y + 5 + 30 + MASK_BUFFER,
+            100 - MASK_BUFFER : 100 + template.shape[1] + MASK_BUFFER,
+        ],
+        dilated,
+    )
+    assert np.any(dilated & (padded == 0))
+    assert not np.any(rendered[: DATA_Y + 5 - MASK_BUFFER])
+    assert not np.any(rendered[DATA_Y + 5 + 30 + MASK_BUFFER :])
+    assert not np.any(rendered[:, : 100 - MASK_BUFFER])
+    assert not np.any(rendered[:, 100 + template.shape[1] + MASK_BUFFER :])
 
 
 def test_masks_are_separate_and_use_frame_indices(tmp_path: Path) -> None:
@@ -198,7 +500,8 @@ def test_masks_are_inverted_and_named_after_images(tmp_path: Path) -> None:
         array = np.asarray(image)
         assert set(np.unique(array)) == {0, 255}
         assert np.array_equal(array, 255 - np.asarray(render_mask([glyph])))
-        assert array[DATA_Y + 5, 214] == 255
+        assert array[DATA_Y + 5, 214] == 0
+        assert array[DATA_Y + 5, 208] == 255
         assert array[DATA_Y + 10, 220] == 0
 
 
@@ -484,6 +787,7 @@ def test_masks_from_real_video_match_full_frames(
             mask_pixels = np.asarray(image)
             assert set(np.unique(mask_pixels)) == {0, 255}
             assert np.any(mask_pixels[DATA_Y:, 214:580] == 0)
+            assert np.any(mask_pixels[DATA_Y:, 12:192] == 0)
             assert np.all(mask_pixels[:DATA_Y] == 255)
             assert np.all(mask_pixels[:, 590] == 255)
     else:

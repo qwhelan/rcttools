@@ -48,13 +48,13 @@ As the least significant time digit is not impacted in its horizontal position, 
 
  Working on the stacked frames, we can now process ~30 frames at once and utilize the v0/v1 state machine to identify the appropriate horizontal/vertical offset for the next character.
 
- Each character has been extracted as a PNG in `rcttools/alphabet/` and the candidate character is converted into a bitmap and `np.logical_and()`'d with each relevant character in the alphabet, which is a function of the state machine. This score is normalized by the `np.logical_or()` of the character with the candidate and the top character from the alphabet is used.
+ Each character has been extracted as a PNG in `rcttools/data/` and the candidate character is converted into a bitmap and `np.logical_and()`'d with each relevant character in the alphabet, which is a function of the state machine. This score is normalized by the `np.logical_or()` of the character with the candidate and the top character from the alphabet is used. The GARMIN wordmark uses separate PNG glyphs in `rcttools/data/garmin/` because its font differs from the data. The glyphs are stacked from aligned samples, including 51 30-frame logo windows from 17 example videos across 16 dates; the v0 and v1 samples are averaged separately to avoid favoring one format. Tiny enclosed holes are cleaned without filling the counters in `A` and `R`. The state machine checks the logo's expected position first and uses its `G` glyph to locate small offsets before scoring the remaining letters once.
 
  In general, a score of ~0.95 is expected from a good quality match; a score of less than 0.8 indicates no good match (likely no data whatsoever).
 
  ## Masks and COLMAP reconstruction
 
- Use `--types masks` to export paired JPEGs and binary PNG masks for the detected timestamp and GPS coordinates, without modifying the source video or any extracted images. The command exports both, so `full_frames` is not needed unless you also want the separate timestamp-named JPEGs.
+ Use `--types masks` to export paired JPEGs and binary PNG masks for the detected GARMIN branding, timestamp, and GPS coordinates, without modifying the source video or any extracted images. The command exports both, so `full_frames` is not needed unless you also want the separate timestamp-named JPEGs.
 
  ```
  rct2gpx footage.mp4 --types masks --output-directory output
@@ -69,7 +69,7 @@ As the least significant time digit is not impacted in its horizontal position, 
 
  The mask filename is the **full image filename plus `.png`**, as required by COLMAP; no duplicate mask is written. `000123` is the zero-based source frame index, padded to at least six digits; the `frame_index` column in CSV output can map a frame to its data update. The JPEGs retain GPS/date EXIF tags. Multiple videos can share the same `output` directory: their basenames are kept as matching subdirectories under `images` and `masks`, so use distinct video basenames.
 
- Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: white (`255`) where features are allowed and black (`0`) on detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing, rather than filling whole field boxes. It covers only the fields currently recognized by the parser (timestamp and coordinates); bike/vehicle speed and other unparsed text are not included. Images and masks are emitted only for successfully parsed data-update frames; no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX or CSV; omit `--types` to retain the default GPX output. It does not inpaint or obscure the video or JPEGs.
+ Each mask is a full-resolution 1920 x 1080 grayscale PNG aligned with the source frame: white (`255`) where features are allowed and black (`0`) on detected text. The mask covers recognized glyphs and visible delimiters, with a two-pixel margin to include outlines and antialiasing plus a five-pixel output buffer, rather than filling whole field boxes. The lower-left GARMIN wordmark is detected separately from the data and masked when present; if it is absent, that region remains white. The data fields currently recognized by the parser are the timestamp and coordinates; bike/vehicle speed and other unparsed text are not included. Images and masks are emitted only for successfully parsed data-update frames; no masks are written when no updates are parsed. `--types masks` does not implicitly produce GPX or CSV; omit `--types` to retain the default GPX output. It does not inpaint or obscure the video or JPEGs.
 
  Run feature extraction against the separate directories, then match and reconstruct:
 
@@ -89,7 +89,7 @@ As the least significant time digit is not impacted in its horizontal position, 
    --output_path output/colmap/sparse
  ```
 
- The example uses CPU feature extraction and matching; omit the `use_gpu 0` options if your COLMAP build supports GPU acceleration. COLMAP's sequential matcher is a starting point for ordered video frames; `exhaustive_matcher` can be useful for short clips or revisited locations. The current export samples only detected data updates (about 1 Hz), not every video frame. Fast motion or sparse overlap can make that insufficient for reconstruction; higher-rate still extraction is not currently provided. The masks only exclude text recognized by rcttools (timestamp and GPS), not unparsed on-screen fields. See the [COLMAP tutorial](https://colmap.github.io/tutorial.html) for dense reconstruction and camera settings.
+ The example uses CPU feature extraction and matching; omit the `use_gpu 0` options if your COLMAP build supports GPU acceleration. COLMAP's sequential matcher is a starting point for ordered video frames; `exhaustive_matcher` can be useful for short clips or revisited locations. The current export samples only detected data updates (about 1 Hz), not every video frame. Fast motion or sparse overlap can make that insufficient for reconstruction; higher-rate still extraction is not currently provided. The masks only exclude text recognized by rcttools (GARMIN branding, timestamp, and GPS), not unparsed on-screen fields. See the [COLMAP tutorial](https://colmap.github.io/tutorial.html) for dense reconstruction and camera settings.
 
  ## Validation
 

@@ -358,6 +358,9 @@ def parsed_stacked_frames(
                     DetectedGlyph(glyph, GLYPH_Y + selected_y)
                     for glyph in state_machine.glyphs
                 ]
+                mask_geometry[int(frame_index)].extend(
+                    state_machine.detect_garmin(stacked_frame, GLYPH_Y + selected_y)
+                )
         state_machine.reset()
 
     return result, pd.Series(summary_stats)
