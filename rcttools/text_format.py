@@ -1,7 +1,7 @@
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple, TypedDict
+from typing import Dict, List, Literal, Optional, Tuple, TypedDict
 
 from .alphabet import (
     NEGATIVE_NUMBERS_OR_PERIOD,
@@ -13,11 +13,23 @@ from .alphabet import (
 )
 from .common import CHAR_WIDTHS, GLYPH_X
 
+SpeedUnit = Literal["MPH", "KM/H"]
+
+
+class Speed(TypedDict):
+    value: int
+    unit: SpeedUnit
+
 
 class EmbeddedData(TypedDict):
     datetime: dt.datetime
     latitude: Optional[Decimal]
     longitude: Optional[Decimal]
+    bike_speed: Optional[int]
+    bike_speed_unit: Optional[SpeedUnit]
+    vehicle_speed: Optional[int]
+    vehicle_speed_unit: Optional[SpeedUnit]
+    speeds: list[Speed]
 
 
 @dataclass(frozen=True)
@@ -240,4 +252,9 @@ class StateMachine:
             datetime=self.objects[0].result(),
             latitude=self.objects[1].result(),
             longitude=self.objects[2].result(),
+            bike_speed=None,
+            bike_speed_unit=None,
+            vehicle_speed=None,
+            vehicle_speed_unit=None,
+            speeds=[],
         )

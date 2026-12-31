@@ -8,6 +8,7 @@ import pandas as pd
 from PIL import Image
 from PIL.Image import Image as ImageType
 
+from ..common import image_frame
 from ..rct2gpx import (
     FLOAT_FRAME_TYPE,
     EmbeddedData,
@@ -28,7 +29,7 @@ def test_parsed_stacked_frames() -> None:
     stacked_frames: Dict[int, FLOAT_FRAME_TYPE] = {}
     for i, f in enumerate(["data_0.png", "data_6.png"]):
         img = load_example(f"{dir}/{f}")
-        stacked_frames[i] = np.array(img).astype(float)
+        stacked_frames[i] = image_frame(img).astype(np.float64)
     selected_y = 0
     result, summary_stats = parsed_stacked_frames(
         state_machine, selected_y, stacked_frames
@@ -40,12 +41,22 @@ def test_parsed_stacked_frames() -> None:
         datetime=datetime(2023, 3, 11, 12, 59, 2),
         latitude=Decimal("47.64850"),
         longitude=Decimal("-122.16449"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[{"value": 19, "unit": "MPH"}],
     )
 
     assert result[1] == EmbeddedData(
         datetime=datetime(2023, 3, 11, 12, 59, 3),
         latitude=Decimal("47.64858"),
         longitude=Decimal("-122.16449"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[{"value": 19, "unit": "MPH"}],
     )
 
 
@@ -55,7 +66,7 @@ def test_parsed_stacked_frames_v1() -> None:
     stacked_frames: Dict[int, FLOAT_FRAME_TYPE] = {}
     for i, f in enumerate(["data_0.png"]):
         img = load_example(f"{dir}/{f}")
-        stacked_frames[i] = np.array(img).astype(float)
+        stacked_frames[i] = image_frame(img).astype(np.float64)
     selected_y = -1
     result, summary_stats = parsed_stacked_frames(
         state_machine, selected_y, stacked_frames
@@ -67,4 +78,9 @@ def test_parsed_stacked_frames_v1() -> None:
         datetime=datetime(2025, 6, 1, 14, 27, 52),
         latitude=Decimal("40.81531"),
         longitude=Decimal("-73.96433"),
+        bike_speed=16,
+        bike_speed_unit="KM/H",
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[],
     )

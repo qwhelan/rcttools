@@ -1,22 +1,33 @@
 import logging
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+import exif  # type: ignore[import-untyped]
 import ffmpeg  # type: ignore[import-untyped]
 import numpy as np
 import pandas as pd
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from .. import rct2gpx
-from ..common import DATA_HEIGHT, DATA_WIDTH, DATA_Y, SOURCE_HEIGHT, SOURCE_WIDTH
+from ..common import (
+    DATA_HEIGHT,
+    DATA_WIDTH,
+    DATA_Y,
+    FLOAT_FRAME_TYPE,
+    SOURCE_HEIGHT,
+    SOURCE_WIDTH,
+    image_frame,
+)
 from ..masking import (
     GARMIN_GLYPHS,
+    MASK_BUFFER,
     DetectedGlyph,
     detect_garmin,
     glyph_mask,
@@ -25,6 +36,11 @@ from ..masking import (
 from ..text_format import EmbeddedData, GlyphPosition, StateMachine
 
 FIXTURES = Path(__file__).parent / "parse_stacked_frames"
+
+
+def fixture_frame(path: str) -> FLOAT_FRAME_TYPE:
+    with Image.open(FIXTURES / path) as image:
+        return image_frame(image).astype(np.float64)
 
 
 @pytest.mark.parametrize(
@@ -38,7 +54,7 @@ FIXTURES = Path(__file__).parent / "parse_stacked_frames"
 def test_geometry_from_stacked_frames(
     fixture: str, parity: bool, y: int, first_x: int, latitude_x: int, longitude_x: int
 ) -> None:
-    source = np.asarray(Image.open(FIXTURES / fixture)).astype(float)
+    source = fixture_frame(fixture)
     geometry: dict[int, list[DetectedGlyph]] = {}
     results, _ = rct2gpx.parsed_stacked_frames(
         StateMachine(parity), y - 5, {7: source}, geometry
@@ -55,20 +71,25 @@ def test_geometry_from_stacked_frames(
     assert {g.position.x for g in glyphs if g.position.field == "longitude"} >= {
         longitude_x
     }
-    assert sum(g.position.char == "/" for g in glyphs) == 2
+    assert (
+        sum(g.position.char == "/" and g.position.field == "datetime" for g in glyphs)
+        == 2
+    )
     assert sum(g.position.char == ":" for g in glyphs) == 2
     assert sum(g.position.char == "." for g in glyphs) == 2
-    assert all(g.y == y and g.position.char not in ("", " ") for g in glyphs)
+    assert all(g.position.char not in ("", " ") for g in glyphs)
+    assert all(g.y == y for g in glyphs)
 
     mask = np.asarray(render_mask(glyphs))
     assert mask.shape == (SOURCE_HEIGHT, SOURCE_WIDTH)
     assert set(np.unique(mask)) == {0, 255}
-    assert not np.any(mask[: DATA_Y + y - 2])
-    assert not np.any(mask[DATA_Y + y + 32 :])
-    assert not np.any(mask[:, :12])
-    assert not np.any(mask[:, 192 : first_x - 2])
+    assert not np.any(mask[: DATA_Y + y - MASK_BUFFER])
+    assert not np.any(mask[DATA_Y + y + 35 :])
+    assert not np.any(mask[:, :7])
+    assert np.any(mask[:, 7])
+    assert not np.any(mask[:, 195 : first_x - 4])
     assert not np.any(mask[:, 590])  # Gap between timestamp and latitude.
-    assert not np.any(mask[:, 105])  # Gap between R and M.
+    assert np.any(mask[:, 105])  # The buffer bridges R and M.
     assert np.any(mask[DATA_Y + y : DATA_Y + y + 30, 12:192])
 
     for glyph in glyphs:
@@ -92,7 +113,7 @@ def test_geometry_from_stacked_frames(
     ],
 )
 def test_garmin_detection_and_mask_follow_the_logo(fixture: str, y: int) -> None:
-    source = np.asarray(Image.open(FIXTURES / fixture)).astype(float)
+    source = fixture_frame(fixture)
     glyphs = detect_garmin(source)
     assert [g.position.char for g in glyphs] == list("GARMIN")
     assert [g.position.x for g in glyphs] == [12, 44, 76, 108, 147, 160]
@@ -100,11 +121,15 @@ def test_garmin_detection_and_mask_follow_the_logo(fixture: str, y: int) -> None
 
     mask = np.asarray(render_mask(glyphs))
     assert set(np.unique(mask)) == {0, 255}
-    assert not np.any(mask[: DATA_Y + y])
-    assert not np.any(mask[DATA_Y + y + 30 :])
-    assert not np.any(mask[:, :12])
-    assert not np.any(mask[:, 192:])
-    assert not np.any(mask[:, 105])
+    assert not np.any(mask[: DATA_Y + y - MASK_BUFFER])
+    assert np.any(mask[DATA_Y + y - MASK_BUFFER])
+    assert not np.any(mask[DATA_Y + y + 34 :])
+    assert np.any(mask[DATA_Y + y + 33])
+    assert not np.any(mask[:, :7])
+    assert np.any(mask[:, 7])
+    assert not np.any(mask[:, 195:])
+    assert np.any(mask[:, 194])
+    assert np.any(mask[:, 105])
 
     for glyph in glyphs:
         char = glyph.position.char
@@ -114,14 +139,13 @@ def test_garmin_detection_and_mask_follow_the_logo(fixture: str, y: int) -> None
         assert foreground.any()
         masked = mask[DATA_Y + y : DATA_Y + y + 30, x : x + width] > 0
         assert np.all(masked[foreground])
-        assert not np.all(masked)
+        if char == "A":
+            assert not np.all(masked)
 
 
 @pytest.mark.parametrize("dx,dy", [(-1, 1), (1, -1)])
 def test_garmin_detection_tracks_small_offsets(dx: int, dy: int) -> None:
-    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
-        float
-    )
+    source = fixture_frame("v0_20230311_205904/data_0.png")
     source[:, :200] = np.roll(source[:, :200], (dy, dx), axis=(0, 1))
     glyphs = detect_garmin(source)
     assert [g.position.x for g in glyphs] == [
@@ -136,12 +160,10 @@ def test_garmin_detection_tracks_small_offsets(dx: int, dy: int) -> None:
 
 
 def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
-    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
-        float
-    )
+    source = fixture_frame("v0_20230311_205904/data_0.png")
     blank = np.full_like(source, 255)
     assert not detect_garmin(blank)
-    assert not detect_garmin(source[:, ::-1])
+    assert not detect_garmin(source[:, ::-1].reshape(source.shape))
     blank[:, :190] = 0
     assert not detect_garmin(blank)
     source[:, 155:200] = 255
@@ -149,9 +171,7 @@ def test_garmin_detection_rejects_blank_partial_and_solid_regions() -> None:
 
 
 def test_parsed_data_without_garmin_does_not_mask_branding() -> None:
-    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
-        float
-    )
+    source = fixture_frame("v0_20230311_205904/data_0.png")
     source[:, :200] = 255
     geometry: dict[int, list[DetectedGlyph]] = {}
     results, _ = rct2gpx.parsed_stacked_frames(StateMachine(), 0, {7: source}, geometry)
@@ -180,10 +200,36 @@ def test_render_clips_and_unions_overlapping_glyphs() -> None:
     mask = render_mask(glyphs, width=20, height=DATA_Y + 28)
     result = np.asarray(mask)
     assert result.shape == (DATA_Y + 28, 20)
-    assert not np.any(result[: DATA_Y - 2])
-    expected = np.asarray(glyph_mask("0"))[:, 2:19]
-    assert np.array_equal(result[DATA_Y - 2 :, :17], expected)
-    assert not np.any(result[:, 17:])
+    assert not np.any(result[: DATA_Y - 7])
+    expected = np.asarray(glyph_mask("0"))
+    padded = np.pad(expected, MASK_BUFFER)
+    dilated = np.asarray(
+        Image.fromarray(padded).filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
+    )
+    assert np.array_equal(result[DATA_Y - 7 :, :], dilated[:35, 7:27])
+
+
+def test_render_adds_five_pixel_buffer_around_glyph_edges() -> None:
+    glyph = DetectedGlyph(GlyphPosition("datetime", ":", 100), 5)
+    rendered = np.asarray(render_mask([glyph]))
+    template = np.asarray(glyph_mask(":"))
+    assert MASK_BUFFER == 5
+    padded = np.pad(template, MASK_BUFFER)
+    dilated = np.asarray(
+        Image.fromarray(padded).filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
+    )
+    assert np.array_equal(
+        rendered[
+            DATA_Y + 5 - MASK_BUFFER : DATA_Y + 5 + 30 + MASK_BUFFER,
+            100 - MASK_BUFFER : 100 + template.shape[1] + MASK_BUFFER,
+        ],
+        dilated,
+    )
+    assert np.any(dilated & (padded == 0))
+    assert not np.any(rendered[: DATA_Y + 5 - MASK_BUFFER])
+    assert not np.any(rendered[DATA_Y + 5 + 30 + MASK_BUFFER :])
+    assert not np.any(rendered[:, : 100 - MASK_BUFFER])
+    assert not np.any(rendered[:, 100 + template.shape[1] + MASK_BUFFER :])
 
 
 def test_masks_are_separate_and_use_frame_indices(tmp_path: Path) -> None:
@@ -226,7 +272,8 @@ def test_masks_are_inverted_and_named_after_images(tmp_path: Path) -> None:
         array = np.asarray(image)
         assert set(np.unique(array)) == {0, 255}
         assert np.array_equal(array, 255 - np.asarray(render_mask([glyph])))
-        assert array[DATA_Y + 5, 214] == 255
+        assert array[DATA_Y + 5, 214] == 0
+        assert array[DATA_Y + 5, 208] == 255
         assert array[DATA_Y + 10, 220] == 0
 
 
@@ -255,9 +302,7 @@ def test_empty_video_or_blank_frames_do_not_crash(
 
 
 def test_failed_frame_does_not_leak_geometry() -> None:
-    source = np.asarray(Image.open(FIXTURES / "v0_20230311_205904/data_0.png")).astype(
-        float
-    )
+    source = fixture_frame("v0_20230311_205904/data_0.png")
     blank = np.full_like(source, 255)
     geometry: dict[int, list[DetectedGlyph]] = {}
     results, _ = rct2gpx.parsed_stacked_frames(
@@ -306,6 +351,11 @@ def test_cli_masks_are_opt_in_and_separate_from_full_frames(
                 datetime=datetime(2025, 6, 1, 14, 27, 52),
                 latitude=Decimal("40.81531"),
                 longitude=Decimal("-73.96433"),
+                bike_speed=None,
+                bike_speed_unit=None,
+                vehicle_speed=None,
+                vehicle_speed_unit=None,
+                speeds=[],
             )
         }, pd.Series(dtype=float)
 
@@ -363,6 +413,11 @@ def test_masks_cli_exports_only_paired_outputs(
         datetime=datetime(2025, 6, 1, 14, 27, 52),
         latitude=Decimal("40.81531"),
         longitude=Decimal("-73.96433"),
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[],
     )
 
     def parse(
@@ -416,11 +471,107 @@ def test_masks_cli_exports_only_paired_outputs(
 def test_empty_full_frames_does_not_invoke_ffmpeg(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def unexpected(*args: object, **kwargs: object) -> None:
+    def unexpected(path: str) -> None:
         pytest.fail("FFmpeg should not be called without parsed frames")
 
     monkeypatch.setattr(ffmpeg, "input", unexpected)
     rct2gpx.extract_full_frames(str(tmp_path / "footage.mp4"), {}, str(tmp_path))
+
+
+@pytest.mark.parametrize("colmap", [False, True])
+@pytest.mark.parametrize(
+    "latitude,longitude,has_position",
+    [
+        (Decimal("47.64850"), Decimal("-122.16449"), True),
+        (Decimal("0"), Decimal("-122.16449"), True),
+        (Decimal("47.64850"), Decimal("0"), True),
+        (None, None, False),
+        (None, Decimal("-122.16449"), False),
+        (Decimal("47.64850"), None, False),
+        (Decimal("0"), Decimal("0"), False),
+    ],
+)
+def test_full_frame_altitude_is_only_a_colmap_placeholder_with_coordinates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    colmap: bool,
+    latitude: Decimal | None,
+    longitude: Decimal | None,
+    has_position: bool,
+) -> None:
+    source = tmp_path / "source.jpg"
+    Image.new("RGB", (20, 20)).save(source)
+
+    class FFmpegInput:
+        def __init__(self) -> None:
+            self.output_path = ""
+
+        def filter(self, name: str, expression: str) -> "FFmpegInput":
+            assert name == "select"
+            assert expression == "eq(n,7)"
+            return self
+
+        def output(
+            self, path: str, vframes: int, format: str, vcodec: str, fps_mode: str
+        ) -> "FFmpegInput":
+            assert (vframes, format, vcodec, fps_mode) == (
+                1,
+                "image2",
+                "mjpeg",
+                "passthrough",
+            )
+            self.output_path = path
+            return self
+
+        def run(self, capture_stdout: bool, quiet: bool) -> tuple[bytes, bytes]:
+            assert capture_stdout and quiet
+            target = Path(self.output_path % 1)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+            return b"", b""
+
+    def input_stream(path: str) -> FFmpegInput:
+        return FFmpegInput()
+
+    monkeypatch.setattr(ffmpeg, "input", input_stream)
+    data = rct2gpx.EmbeddedAndDerivedData(
+        datetime=datetime(2025, 6, 1, 14, 27, 52),
+        latitude=latitude,
+        longitude=longitude,
+        heading=None,
+        bike_speed=None,
+        bike_speed_unit=None,
+        vehicle_speed=None,
+        vehicle_speed_unit=None,
+        speeds=[],
+    )
+
+    rct2gpx.extract_full_frames(
+        str(tmp_path / "footage.mp4"), {7: data}, str(tmp_path), colmap
+    )
+
+    if colmap:
+        jpeg = tmp_path / "colmap" / "images" / "footage" / "frame_000007.jpg"
+    else:
+        jpeg = tmp_path / "footage" / "20250601_142752.jpg"
+    image = exif.Image(jpeg.read_bytes())
+    assert image.datetime_original == "2025:06:01 14:27:52"
+    if colmap and has_position:
+        assert image.gps_altitude == 0.0
+        assert image.gps_altitude_ref == 0
+    else:
+        assert "gps_altitude" not in image.list_all()
+        assert "gps_altitude_ref" not in image.list_all()
+    if latitude is not None and (latitude or longitude):
+        assert "gps_latitude" in image.list_all()
+        assert image.gps_latitude_ref == "N"
+    else:
+        assert "gps_latitude" not in image.list_all()
+    if longitude is not None and (latitude or longitude):
+        assert "gps_longitude" in image.list_all()
+        assert image.gps_longitude_ref == ("W" if longitude < 0 else "E")
+    else:
+        assert "gps_longitude" not in image.list_all()
 
 
 def test_default_still_writes_only_gpx(
@@ -441,6 +592,11 @@ def test_default_still_writes_only_gpx(
                 datetime=datetime(2025, 6, 1, 14, 27, 52),
                 latitude=Decimal("40.81531"),
                 longitude=Decimal("-73.96433"),
+                bike_speed=None,
+                bike_speed_unit=None,
+                vehicle_speed=None,
+                vehicle_speed_unit=None,
+                speeds=[],
             )
         }, pd.Series(dtype=float)
 
@@ -505,6 +661,15 @@ def test_masks_from_real_video_match_full_frames(
     with Image.open(jpeg) as full_frame:
         assert full_frame.size == (SOURCE_WIDTH, SOURCE_HEIGHT)
         assert full_frame.convert("RGB").getpixel((100, 100)) == (32, 32, 32)
+    image = exif.Image(jpeg.read_bytes())
+    assert image.gps_latitude_ref == "N"
+    assert image.gps_longitude_ref == "W"
+    if masks:
+        assert image.gps_altitude == 0.0
+        assert image.gps_altitude_ref == 0
+    else:
+        assert "gps_altitude" not in image.list_all()
+        assert "gps_altitude_ref" not in image.list_all()
     if masks:
         assert mask.exists()
         assert list(mask.parent.iterdir()) == [mask]
@@ -543,3 +708,14 @@ def test_masks_from_real_video_match_full_frames(
             assert db.execute("SELECT name FROM images").fetchall() == [
                 ("footage/frame_000000.jpg",)
             ]
+            if db.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'pose_priors'"
+            ).fetchone():
+                row = db.execute(
+                    "SELECT position, coordinate_system FROM pose_priors"
+                ).fetchone()
+                assert row is not None
+                assert struct.unpack("ddd", row[0]) == pytest.approx(
+                    (47.6485, -122.16449, 0.0)
+                )
+                assert row[1] == 0

@@ -5,7 +5,9 @@
  - Handle scenario where head unit is connected but does not have a valid GPS fix and returns (0, 0)
 
 ### New Features
- - Export paired JPEGs and COLMAP-compatible full-resolution masks for detected GARMIN branding, timestamp, and GPS text at parsed data-update frames with `--types masks`
+ - Export paired JPEGs and COLMAP-compatible full-resolution masks for detected GARMIN branding, timestamp, and GPS text at parsed data-update frames with `--types masks`; masks include a five-pixel output buffer
+ - Write a placeholder GPS altitude of 0 meters to COLMAP JPEGs when coordinates are available so COLMAP recognizes them; ordinary frame exports remain unchanged
+ - Detect optional bicycle and vehicle speeds with their `MPH` or `KM/H` units, including retained vehicle speeds after the car icon disappears; preserve unidentified speeds without guessing and mask detected speed text and icons
 
 ## 0.3.0
 
