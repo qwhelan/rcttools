@@ -1,8 +1,9 @@
 from decimal import Decimal
 from math import atan2, cos, degrees, radians, sin
-from typing import Any, Literal, Optional, Tuple
+from typing import Literal, Optional, Tuple
 
 import numpy as np
+from PIL import Image
 
 FRAME_HEIGHT = Literal[40]
 FRAME_WIDTH = Literal[1450]
@@ -19,10 +20,13 @@ GLYPH_X = 214
 GLYPH_Y = 5
 GLYPH_HEIGHT = 30
 
-FRAME_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.uint8]]
-FLOAT_FRAME_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.floating[Any]]]
-VIDEO_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.uint8]]
-FLOAT_VIDEO_TYPE = np.ndarray[Tuple[int, ...], np.dtype[np.float64]]
+MASK_TYPE = np.ndarray[Tuple[int, int], np.dtype[np.bool_]]
+FRAME_MASK_TYPE = np.ndarray[Tuple[int, int, int], np.dtype[np.bool_]]
+FRAME_TYPE = np.ndarray[Tuple[int, int, int], np.dtype[np.uint8]]
+FLOAT_FRAME_TYPE = np.ndarray[Tuple[int, int, int], np.dtype[np.float64]]
+VIDEO_TYPE = np.ndarray[Tuple[int, int, int, int], np.dtype[np.uint8]]
+FLOAT_VIDEO_TYPE = np.ndarray[Tuple[int, int, int, int], np.dtype[np.float64]]
+SCORE_TYPE = np.ndarray[Tuple[int], np.dtype[np.float64]]
 
 CHAR_WIDTHS = {str(x): 19 for x in range(10)}
 CHAR_WIDTHS["/"] = 14
@@ -36,6 +40,12 @@ DECIMAL_ONE = Decimal(1)
 DECIMAL_SIXTY = Decimal(60)
 DECIMAL_SIXTY_SQUARED = Decimal(3600)
 DECIMAL_SECOND_PRECISION = Decimal("0.000001")
+
+
+def image_frame(image: Image.Image) -> FRAME_TYPE:
+    return np.asarray(image.convert("RGB"), dtype=np.uint8).reshape(
+        image.height, image.width, 3
+    )
 
 
 def dec_to_dms(gps_decimal: Decimal) -> Tuple[Decimal, Decimal, Decimal]:
