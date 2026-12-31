@@ -16,6 +16,7 @@ from .common import (
     SOURCE_HEIGHT,
     SOURCE_WIDTH,
 )
+from .speeds import SPEED_TEMPLATES, speed_template
 from .text_format import GARMIN_GLYPHS as GARMIN_GLYPHS
 from .text_format import GARMIN_MIN_GLYPH_SCORE as GARMIN_MIN_GLYPH_SCORE
 from .text_format import GARMIN_MIN_SCORE as GARMIN_MIN_SCORE
@@ -71,8 +72,13 @@ def _delimiter_mask(char: str) -> MASK_TYPE:
 
 
 @lru_cache(maxsize=None)
-def glyph_mask(char: str) -> Image.Image:
-    if char in GARMIN:
+def glyph_mask(char: str, glyph_field: str = "") -> Image.Image:
+    if char in ("bicycle", "car") or (
+        glyph_field in ("speed", "bike_speed", "vehicle_speed")
+        and char in SPEED_TEMPLATES
+    ):
+        mask = speed_template(char)
+    elif char in GARMIN:
         mask = GARMIN[char].mask_2d
     elif char in NUMBERS:
         template = NUMBERS[char]
@@ -93,8 +99,8 @@ def glyph_mask(char: str) -> Image.Image:
 
 
 @lru_cache(maxsize=None)
-def _buffered_glyph_mask(char: str) -> Image.Image:
-    template = ImageOps.expand(glyph_mask(char), border=MASK_BUFFER)
+def _buffered_glyph_mask(char: str, glyph_field: str) -> Image.Image:
+    template = ImageOps.expand(glyph_mask(char, glyph_field), border=MASK_BUFFER)
     return template.filter(ImageFilter.MaxFilter(2 * MASK_BUFFER + 1))
 
 
@@ -171,7 +177,7 @@ def render_mask(
 ) -> Image.Image:
     mask = Image.new("L", (width, height))
     for glyph in glyphs:
-        template = _buffered_glyph_mask(glyph.position.char)
+        template = _buffered_glyph_mask(glyph.position.char, glyph.position.field)
         x = DATA_X + glyph.position.x - MASK_BUFFER
         y = DATA_Y + glyph.y - MASK_BUFFER
         left, top = max(0, x), max(0, y)

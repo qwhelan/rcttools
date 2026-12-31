@@ -7,6 +7,7 @@
 ### New Features
  - Write a synthetic zero altitude and the mandatory GPS version in full-frame EXIF for COLMAP compatibility
  - Export paired JPEGs and COLMAP-compatible full-resolution masks for detected GARMIN branding, timestamp, and GPS text at parsed data-update frames with `--types masks`; masks include a five-pixel output buffer
+ - Detect optional bicycle and vehicle speeds with their `MPH` or `KM/H` units, including retained vehicle speeds after the car icon disappears; preserve unidentified speeds without guessing and mask detected speed text and icons
 
 ## 0.3.0
 

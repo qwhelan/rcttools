@@ -5,6 +5,7 @@ import sys
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Dict, List, Tuple
+from xml.etree.ElementTree import Element
 
 import exif  # type: ignore[import-untyped]
 import ffmpeg  # type: ignore[import-untyped]
@@ -35,7 +36,9 @@ from .common import (
 )
 from .errors import UnsupportedVideoResolutionError
 from .masking import DetectedGlyph, render_mask
+from .speeds import detect_speeds
 from .text_format import EmbeddedData as EmbeddedData
+from .text_format import Speed
 from .text_format import StateMachine as StateMachine
 
 
@@ -49,6 +52,50 @@ class OutputType:
     DATA_STACKED_FRAMES = "data_stacked_frames"
     FULL_FRAMES = "full_frames"
     MASKS = "masks"
+
+
+SPEED_NAMESPACE = "https://github.com/qwhelan/rcttools"
+GARMIN_SPEED_NAMESPACE = "http://www.garmin.com/xmlschemas/TrackPointExtension/v2"
+
+
+def speed_extensions(data: EmbeddedData) -> list[Element]:
+    extensions = []
+    for name, value, unit in (
+        ("bike_speed", data.get("bike_speed"), data.get("bike_speed_unit")),
+        ("vehicle_speed", data.get("vehicle_speed"), data.get("vehicle_speed_unit")),
+    ):
+        if value is not None and unit is not None:
+            element = Element(f"{{{SPEED_NAMESPACE}}}{name}", unit=unit)
+            element.text = str(value)
+            extensions.append(element)
+    for speed in data.get("speeds", []):
+        element = Element(f"{{{SPEED_NAMESPACE}}}speed", unit=speed["unit"])
+        element.text = str(speed["value"])
+        extensions.append(element)
+    bike_speed = bike_speed_mps(data)
+    if bike_speed is not None:
+        extension = Element(f"{{{GARMIN_SPEED_NAMESPACE}}}TrackPointExtension")
+        speed_element = Element(f"{{{GARMIN_SPEED_NAMESPACE}}}speed")
+        speed_element.text = str(bike_speed)
+        extension.append(speed_element)
+        extensions.append(extension)
+    return extensions
+
+
+def bike_speed_mps(data: EmbeddedData) -> float | None:
+    value = data.get("bike_speed")
+    unit = data.get("bike_speed_unit")
+    if value is None or unit is None:
+        return None
+    return value * (0.44704 if unit == "MPH" else 1 / 3.6)
+
+
+def add_speed_exif(image: exif.Image, data: EmbeddedData) -> None:
+    value = data.get("bike_speed")
+    unit = data.get("bike_speed_unit")
+    if value is not None and unit is not None:
+        image.gps_speed = float(value)
+        image.gps_speed_ref = "M" if unit == "MPH" else "K"
 
 
 def colmap_frame_name(frame_index: int) -> str:
@@ -181,6 +228,7 @@ def extract_full_frames(
             img = exif.Image(f.read())
 
         img.datetime_original = data["datetime"].strftime(exif.DATETIME_STR_FORMAT)
+        add_speed_exif(img, data)
 
         lat = data["latitude"]
         lon = data["longitude"]
@@ -351,6 +399,18 @@ def parsed_stacked_frames(
                 # has not obtained a GPS fix yet
                 state_machine.reset()
                 continue
+            speeds = detect_speeds(stacked_frame, GLYPH_Y + selected_y)
+            for speed in speeds.readings:
+                if speed.kind == "bike":
+                    frame_result["bike_speed"] = speed.value
+                    frame_result["bike_speed_unit"] = speed.unit
+                elif speed.kind == "vehicle":
+                    frame_result["vehicle_speed"] = speed.value
+                    frame_result["vehicle_speed_unit"] = speed.unit
+                else:
+                    frame_result["speeds"].append(
+                        Speed(value=speed.value, unit=speed.unit)
+                    )
             result[int(frame_index)] = frame_result
             summary_stats[int(frame_index)] = pd.Series(best_scores).mean()
             if mask_geometry is not None:
@@ -360,6 +420,9 @@ def parsed_stacked_frames(
                 ]
                 mask_geometry[int(frame_index)].extend(
                     state_machine.detect_garmin(stacked_frame, GLYPH_Y + selected_y)
+                )
+                mask_geometry[int(frame_index)].extend(
+                    DetectedGlyph(glyph, y) for glyph, y in speeds.glyphs
                 )
         state_machine.reset()
 
@@ -504,6 +567,24 @@ def main() -> None:
     if csv:
         df = pd.DataFrame.from_dict(result, orient="index")
         df.index.name = "frame_index"
+        for field in (
+            "bike_speed",
+            "bike_speed_unit",
+            "vehicle_speed",
+            "vehicle_speed_unit",
+            "speeds",
+        ):
+            if field not in df:
+                df[field] = None
+        for field in ("bike_speed", "vehicle_speed"):
+            df[field] = df[field].astype("Int64")
+        df["speeds"] = df["speeds"].map(
+            lambda speeds: (
+                "; ".join(f"{speed['value']} {speed['unit']}" for speed in speeds)
+                if isinstance(speeds, list)
+                else ""
+            )
+        )
         csv_path = os.path.join(prefix, f"{basename}.csv")
         df.to_csv(csv_path)
 
@@ -517,13 +598,18 @@ def main() -> None:
         for frame_index in sorted(result.keys()):
             data = result[frame_index]
             if data["latitude"] is not None and data["longitude"] is not None:
-                segment.points.append(
-                    GPXTrackPoint(
-                        latitude=float(data["latitude"]),
-                        longitude=float(data["longitude"]),
-                        time=data["datetime"],
-                    )
+                point = GPXTrackPoint(
+                    latitude=float(data["latitude"]),
+                    longitude=float(data["longitude"]),
+                    time=data["datetime"],
+                    speed=bike_speed_mps(data),
                 )
+                point.extensions = speed_extensions(data)
+                if point.extensions:
+                    gpx_obj.nsmap["rcttools"] = SPEED_NAMESPACE
+                if point.speed is not None:
+                    gpx_obj.nsmap["gpxtpx"] = GARMIN_SPEED_NAMESPACE
+                segment.points.append(point)
         if len(result) > 0:
             gpx_path = os.path.join(prefix, f"{basename}.gpx")
             with open(gpx_path, "w") as f:

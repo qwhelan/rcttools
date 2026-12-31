@@ -3,7 +3,8 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-import exif
+import exif  # type: ignore[import-untyped]
+import ffmpeg  # type: ignore[import-untyped]
 import pytest
 from PIL import Image
 
@@ -29,7 +30,7 @@ def extract_frame(
 
     ffmpeg_input = Mock()
     ffmpeg_input.return_value.filter.return_value.output.return_value.run.side_effect = write_frame
-    monkeypatch.setattr(rct2gpx.ffmpeg, "input", ffmpeg_input)
+    monkeypatch.setattr(ffmpeg, "input", ffmpeg_input)
 
     rct2gpx.extract_full_frames("video.mp4", {0: data}, str(tmp_path))
 
