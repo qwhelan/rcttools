@@ -33,10 +33,13 @@ class Speed(TypedDict):
     unit: SpeedUnit
 
 
-class EmbeddedData(TypedDict):
+class _BaseEmbeddedData(TypedDict):
     datetime: dt.datetime
     latitude: Optional[Decimal]
     longitude: Optional[Decimal]
+
+
+class EmbeddedData(_BaseEmbeddedData, total=False):
     bike_speed: Optional[int]
     bike_speed_unit: Optional[SpeedUnit]
     vehicle_speed: Optional[int]

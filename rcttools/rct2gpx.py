@@ -61,14 +61,14 @@ GARMIN_SPEED_NAMESPACE = "http://www.garmin.com/xmlschemas/TrackPointExtension/v
 def speed_extensions(data: EmbeddedData) -> list[Element]:
     extensions = []
     for name, value, unit in (
-        ("bike_speed", data["bike_speed"], data["bike_speed_unit"]),
-        ("vehicle_speed", data["vehicle_speed"], data["vehicle_speed_unit"]),
+        ("bike_speed", data.get("bike_speed"), data.get("bike_speed_unit")),
+        ("vehicle_speed", data.get("vehicle_speed"), data.get("vehicle_speed_unit")),
     ):
         if value is not None and unit is not None:
             element = Element(f"{{{SPEED_NAMESPACE}}}{name}", unit=unit)
             element.text = str(value)
             extensions.append(element)
-    for speed in data["speeds"]:
+    for speed in data.get("speeds", []):
         element = Element(f"{{{SPEED_NAMESPACE}}}speed", unit=speed["unit"])
         element.text = str(speed["value"])
         extensions.append(element)
@@ -83,16 +83,16 @@ def speed_extensions(data: EmbeddedData) -> list[Element]:
 
 
 def bike_speed_mps(data: EmbeddedData) -> float | None:
-    value = data["bike_speed"]
-    unit = data["bike_speed_unit"]
+    value = data.get("bike_speed")
+    unit = data.get("bike_speed_unit")
     if value is None or unit is None:
         return None
     return value * (0.44704 if unit == "MPH" else 1 / 3.6)
 
 
 def add_speed_exif(image: exif.Image, data: EmbeddedData) -> None:
-    value = data["bike_speed"]
-    unit = data["bike_speed_unit"]
+    value = data.get("bike_speed")
+    unit = data.get("bike_speed_unit")
     if value is not None and unit is not None:
         image.gps_speed = float(value)
         image.gps_speed_ref = "M" if unit == "MPH" else "K"
