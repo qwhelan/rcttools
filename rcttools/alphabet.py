@@ -19,7 +19,7 @@ class Character:
         self.mask_4d = self.mask[np.newaxis, :]
 
     def score_frame(self, frame: FLOAT_FRAME_TYPE) -> float:
-        union_mask: np.ndarray[Tuple[int], np.dtype[np.bool_]] = np.logical_or(
+        union_mask: np.ndarray[Tuple[int, ...], np.dtype[np.bool_]] = np.logical_or(
             self.mask, frame > 0.5
         )
         return 1.0 * int(frame[self.mask].sum()) / int(union_mask.sum())

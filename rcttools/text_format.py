@@ -1,4 +1,5 @@
 import datetime as dt
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, TypedDict
 
@@ -10,13 +11,20 @@ from .alphabet import (
     NUMBERS_OR_PERIOD,
     Character,
 )
-from .common import CHAR_WIDTHS
+from .common import CHAR_WIDTHS, GLYPH_X
 
 
 class EmbeddedData(TypedDict):
     datetime: dt.datetime
     latitude: Optional[Decimal]
     longitude: Optional[Decimal]
+
+
+@dataclass(frozen=True)
+class GlyphPosition:
+    field: str
+    char: str
+    x: int
 
 
 class ValueStateMachine:
@@ -61,7 +69,9 @@ class ValueStateMachine:
     def is_complete(self) -> bool:
         return self.position >= len(self.alphabet_by_position)
 
-    def get_alphabet(self) -> Dict[str, Character]:
+    def get_alphabet(
+        self, implicit: Optional[List[Tuple[str, int]]] = None, parity: int = 0
+    ) -> Dict[str, Character]:
         while True:
             if self.position >= len(self.alphabet_by_position):
                 return {}
@@ -79,10 +89,16 @@ class ValueStateMachine:
             elif alphabet == "NEGATIVE_OR_NOTHING":
                 return NEGATIVE_OR_NOTHING
             elif alphabet == "PERIOD":
+                if implicit is not None:
+                    implicit.append((".", self.offset + parity))
                 self.append(".", 0)
             elif alphabet == "SLASH":
+                if implicit is not None:
+                    implicit.append(("/", self.offset + parity))
                 self.append("/", 0)
             elif alphabet == "COLON":
+                if implicit is not None:
+                    implicit.append((":", self.offset + parity))
                 self.append(":", 0)
             elif alphabet == "SPACE":
                 self.append(" ", 0)
@@ -144,6 +160,8 @@ class Coordinate(ValueStateMachine):
 
 
 class StateMachine:
+    fields = ("datetime", "latitude", "longitude")
+
     def __init__(self, use_parity: bool = False) -> None:
         self.objects: Tuple[DateTime, Coordinate, Coordinate] = (
             DateTime(),
@@ -154,9 +172,22 @@ class StateMachine:
         self.use_parity = use_parity
         self.parity_bit = 1
         self.cumulative_offset = 0
+        self.glyphs: List[GlyphPosition] = []
 
     def get_alphabet(self) -> dict[str, Character]:
-        return self.objects[self.current_object].get_alphabet()
+        implicit: List[Tuple[str, int]] = []
+        alphabet = self.objects[self.current_object].get_alphabet(
+            implicit, self.parity_bit if self.use_parity else 0
+        )
+        for char, offset in implicit:
+            self.glyphs.append(
+                GlyphPosition(
+                    self.fields[self.current_object],
+                    char,
+                    GLYPH_X + self.cumulative_offset + offset,
+                )
+            )
+        return alphabet
 
     def get_next_offset(self) -> int:
         if self.use_parity:
@@ -164,10 +195,18 @@ class StateMachine:
         else:
             offset = 0
 
-        result = 214 + self.cumulative_offset + self.objects[self.current_object].offset
+        result = (
+            GLYPH_X + self.cumulative_offset + self.objects[self.current_object].offset
+        )
         return result + offset
 
     def append(self, char: str) -> None:
+        if char not in ("", " "):
+            self.glyphs.append(
+                GlyphPosition(
+                    self.fields[self.current_object], char, self.get_next_offset()
+                )
+            )
         if char.isdigit() and self.use_parity:
             offset = self.parity_bit
             self.parity_bit *= -1
@@ -191,6 +230,7 @@ class StateMachine:
         self.current_object = 0
         self.cumulative_offset = 0
         self.parity_bit = 1
+        self.glyphs = []
         for obj in self.objects:
             obj.reset()
 
