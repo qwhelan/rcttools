@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import datetime
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
 
 import ffmpeg  # type: ignore[import-untyped]
@@ -14,7 +15,7 @@ import pytest
 from PIL import Image, ImageFilter, ImageOps
 
 from .. import rct2gpx
-from ..alphabet import NUMBERS, FixedScore
+from ..alphabet import GARMIN, NUMBERS, FixedScore
 from ..common import (
     DATA_HEIGHT,
     DATA_WIDTH,
@@ -87,6 +88,29 @@ def test_character_masks_and_scores_have_exact_shapes_and_dtypes() -> None:
     assert fixed_scores.dtype == np.float64
     assert np.array_equal(fixed_scores, [0.1234567890123456] * 2)
     assert fixed.score_video(empty_video).shape == (0,)
+
+
+@pytest.mark.parametrize("char", "GARMIN")
+def test_garmin_masks_are_loaded_from_png_glyphs(char: str) -> None:
+    asset = (
+        files("rcttools").joinpath("data").joinpath("garmin").joinpath(f"{char}.png")
+    )
+    with asset.open("rb") as stream, Image.open(stream) as image:
+        assert image.mode == "RGB"
+        assert image.size == (GARMIN_GLYPHS[char][1], 30)
+        pixels = np.asarray(image)
+        assert np.array_equal(pixels[:, :, 0], pixels[:, :, 1])
+        assert np.array_equal(pixels[:, :, 0], pixels[:, :, 2])
+        assert set(np.unique(pixels)) == {0, 255}
+        assert np.array_equal(GARMIN[char].mask_2d, pixels[:, :, 0] == 0)
+        assert GARMIN[char].mask_2d.any()
+        assert not GARMIN[char].mask_2d[:2].any()
+        assert not GARMIN[char].mask_2d[27:].any()
+
+    expected = Image.fromarray(GARMIN[char].mask_2d.astype(np.uint8) * 255).filter(
+        ImageFilter.MaxFilter(5)
+    )
+    assert np.array_equal(np.asarray(glyph_mask(char)), np.asarray(expected))
 
 
 @pytest.mark.parametrize(

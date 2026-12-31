@@ -16,10 +16,10 @@ BASE_PATH = os.path.dirname(__file__)
 
 
 class Character:
-    def __init__(self, char: str) -> None:
+    def __init__(self, char: str, directory: str = "data") -> None:
         if char == ".":
             char = "dot"
-        self.path = os.path.join(BASE_PATH, "data", f"{char}.png")
+        self.path = os.path.join(BASE_PATH, directory, f"{char}.png")
         with Image.open(self.path) as image:
             self.array = image_frame(image)
         self.mask = ((1 - 1.0 * self.array / 255) > 0.5).reshape(self.array.shape)
@@ -58,6 +58,7 @@ class FixedScore(Character):
 
 
 NUMBERS = {str(x): Character(str(x)) for x in range(10)}
+GARMIN = {char: Character(char, "data/garmin") for char in "GARMIN"}
 NEGATIVE_NUMBERS_OR_PERIOD = {**NUMBERS, ".": Character("."), " ": FixedScore(0.6)}
 NUMBERS_OR_PERIOD = {**NUMBERS, ".": Character(".")}
 
